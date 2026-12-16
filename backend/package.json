@@ -1,0 +1,18 @@
+{
+  "name": "hiringwala-backend",
+  "version": "2.0.0",
+  "description": "HiringWala FastAPI AI Recruitment API Server",
+  "type": "module",
+  "scripts": {
+    "dev": "python run.py",
+    "start": "python run.py",
+    "dev:reload": "uvicorn app.main:app --host 0.0.0.0 --port 5000 --reload",
+    "seed": "python seed_data.py",
+    "test": "pytest tests_py -v",
+    "test:cov": "pytest tests_py --cov=app --cov-report=term-missing",
+    "migrate": "python scripts/migrate.py up",
+    "migrate:status": "python scripts/migrate.py status",
+    "migrate:verify": "python scripts/migrate.py verify",
+    "migrate:down": "python scripts/migrate.py down"
+  }
+}

@@ -1,0 +1,91 @@
+# Logs
+logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+lerna-debug.log*
+
+# Coverage
+coverage
+backend/coverage
+.coverage
+.coverage.*
+
+# Dependencies
+node_modules
+backend/node_modules
+
+# Build output
+dist
+dist-ssr
+
+# Environment files — NEVER commit these
+.env
+.env.*
+!.env.example
+!backend/.env.example
+.env.local
+*.local
+backend/.env
+backend/.env.*
+!backend/.env.example
+
+# Uploads and storage
+backend/uploads/*
+!backend/uploads/.gitkeep
+backend/storage/*
+!backend/storage/.gitkeep
+
+
+# Editor directories and files
+.vscode/*
+!.vscode/extensions.json
+.idea
+.DS_Store
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?
+
+# Datasets and large data files
+Dataset hiringWala/
+*.csv
+
+# SQLite and databases
+*.db
+*.sqlite
+*.sqlite3
+pg_data/
+backend/pg_data/
+
+# Python cache & virtual environments
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.venv/
+venv/
+env/
+
+# Sensitive credentials, private keys, certs & backup artifacts — NEVER commit these
+credentials.txt
+credentials.md
+credentials.json
+*firebase-adminsdk*.json
+firebase-service-account*.json
+serviceAccountKey*.json
+*.pem
+*.key
+*.p12
+*.pfx
+*.bak
+*.backup
+*.pre_cleanup_backup
+*.tmp
+.cache/
+# Seed credential scripts
+backend/scripts/create_credentials.py
+

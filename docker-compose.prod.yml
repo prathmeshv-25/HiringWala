@@ -1,0 +1,279 @@
+version: "3.8"
+
+# ==============================================================================
+# Production Docker Compose — HiringWala
+# ==============================================================================
+#
+# Network topology & Strict Least Privilege Segmentation (SEC-F01):
+#   1. proxy_net    172.28.0.0/28  — Nginx (172.28.0.10) ↔ FastAPI (172.28.0.11) only.
+#      Only the frontend connects to FastAPI's exposed port 5000.
+#   2. internal_net 172.29.0.0/28  — FastAPI (172.29.0.11) ↔ Redis (172.29.0.12) only.
+#      Marked 'internal: true'. Redis is completely blocked from external internet traffic.
+#   3. worker_net   172.30.0.0/28  — deletion_worker (172.30.0.10) & embedding_worker (172.30.0.11)
+#      isolated outbound worker network for async DB/storage/Gemini background jobs.
+#      embedding_worker also joins internal_net (172.29.0.13) strictly for shared Redis embedding
+#      caching while exposing zero ports and staying detached from proxy_net.
+#
+# SEC-F01 Proxy Trust Boundary:
+#   FastAPI statically trusts ONLY the Nginx container IP:
+#     TRUSTED_PROXIES=172.28.0.10
+#   Even if an adjacent container were somehow placed on proxy_net, FastAPI rejects all
+#   forwarded headers from any address other than 172.28.0.10.
+#   Production validator rejects any CIDR broader than /24 and rejects 'testclient'.
+#
+# SEC-F04 TLS Certificate Lifecycle & ACME Webroot:
+#   TLS terminates at Nginx. The complete /etc/letsencrypt host directory is mounted
+#   read-only so live/ symlinks resolve into archive/ targets inside the container.
+#   Zero-downtime ACME HTTP-01 challenge uses shared webroot:
+#     /var/www/certbot:/var/www/certbot:ro
+#   Host Certbot deploy-hook: scripts/certbot-reload-hook.sh validates nginx config
+#   and signals 'nginx -s reload'.
+#   See: docs/tls-renewal.md for step-by-step host setup instructions.
+
+networks:
+  proxy_net:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.28.0.0/28
+
+  internal_net:
+    driver: bridge
+    internal: true
+    ipam:
+      config:
+        - subnet: 172.29.0.0/28
+
+  worker_net:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.30.0.0/28
+
+services:
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: hiringwala_api
+    restart: always
+    # Backend port is NOT published to the host — reachable only via proxy_net from Nginx.
+    expose:
+      - "5000"
+    networks:
+      proxy_net:
+        ipv4_address: 172.28.0.11
+      internal_net:
+        ipv4_address: 172.29.0.11
+    environment:
+      # Database: Managed Supabase PostgreSQL
+      DATABASE_URL: ${DATABASE_URL:?DATABASE_URL must be configured}
+      # Storage: Supabase Private Storage
+      SUPABASE_URL: ${SUPABASE_URL}
+      SUPABASE_SERVICE_ROLE_KEY: ${SUPABASE_SERVICE_ROLE_KEY}
+      SUPABASE_ANON_KEY: ${SUPABASE_ANON_KEY}
+      SUPABASE_RESUMES_BUCKET: ${SUPABASE_RESUMES_BUCKET:-resumes}
+      SUPABASE_AVATARS_BUCKET: ${SUPABASE_AVATARS_BUCKET:-avatars}
+      SUPABASE_ORG_LOGOS_BUCKET: ${SUPABASE_ORG_LOGOS_BUCKET:-organization-logos}
+      # Security & JWT
+      SECRET_KEY: ${SECRET_KEY:?SECRET_KEY must be configured}
+      ACCESS_TOKEN_EXPIRE_MINUTES: ${ACCESS_TOKEN_EXPIRE_MINUTES:-60}
+      REFRESH_TOKEN_EXPIRE_DAYS: ${REFRESH_TOKEN_EXPIRE_DAYS:-7}
+      AUTH_STRICT_REVOCATION: ${AUTH_STRICT_REVOCATION:-true}
+      APP_ENV: ${APP_ENV:-production}
+      PORT: 5000
+      HOST: "0.0.0.0"
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost,http://localhost:80,http://localhost:5173}
+      # SEC-F01: Trusted reverse proxy — statically pinned to Nginx container IP (172.28.0.10).
+      # If a subnet is configured instead, it must not be broader than /24 (validator rejects < /24).
+      TRUSTED_PROXIES: ${TRUSTED_PROXIES:-172.28.0.10}
+      # Redis Caching Layer
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?REDIS_PASSWORD must be configured}
+      REDIS_ENABLED: ${REDIS_ENABLED:-true}
+      REDIS_CACHE_TTL_DASHBOARD: ${REDIS_CACHE_TTL_DASHBOARD:-60}
+      REDIS_CACHE_TTL_JOBS: ${REDIS_CACHE_TTL_JOBS:-120}
+      REDIS_CACHE_TTL_ORGANIZATION: ${REDIS_CACHE_TTL_ORGANIZATION:-300}
+      # AI & Gemini Screening
+      LLM_PROVIDER: ${LLM_PROVIDER:-gemini}
+      LLM_MODEL: ${LLM_MODEL:-gemini-2.5-flash}
+      GEMINI_API_KEY: ${GEMINI_API_KEY}
+      # Gemini Embedding & Semantic Matching
+      EMBEDDING_MODEL: ${EMBEDDING_MODEL:-gemini-embedding-2}
+      EMBEDDING_DIMENSIONS: ${EMBEDDING_DIMENSIONS:-768}
+      EMBEDDING_ENABLED: ${EMBEDDING_ENABLED:-true}
+      EMBEDDING_BATCH_SIZE: ${EMBEDDING_BATCH_SIZE:-20}
+      EMBEDDING_TIMEOUT_SECONDS: ${EMBEDDING_TIMEOUT_SECONDS:-30}
+      SEMANTIC_MATCHING_ENABLED: ${SEMANTIC_MATCHING_ENABLED:-false}
+      SEMANTIC_MATCHING_SHADOW_MODE: ${SEMANTIC_MATCHING_SHADOW_MODE:-true}
+      SEMANTIC_SCORE_ADJUSTMENT_MAX: ${SEMANTIC_SCORE_ADJUSTMENT_MAX:-5.0}
+      # Sentry & Logging
+      SENTRY_DSN: ${SENTRY_DSN}
+      SENTRY_ENVIRONMENT: ${SENTRY_ENVIRONMENT:-production}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      LOG_FORMAT: ${LOG_FORMAT:-json}
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://localhost:5000/api/health/live || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+    depends_on:
+      redis:
+        condition: service_healthy
+    volumes:
+      - backend_storage:/app/storage
+
+  deletion_worker:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: hiringwala_deletion_worker
+    restart: always
+    command: ["python", "scripts/run_deletion_worker.py", "--interval", "15"]
+    networks:
+      worker_net:
+        ipv4_address: 172.30.0.10
+    environment:
+      # Database: Managed Supabase PostgreSQL
+      DATABASE_URL: ${DATABASE_URL:?DATABASE_URL must be configured}
+      # Storage: Supabase Private Storage
+      SUPABASE_URL: ${SUPABASE_URL}
+      SUPABASE_SERVICE_ROLE_KEY: ${SUPABASE_SERVICE_ROLE_KEY}
+      SUPABASE_ANON_KEY: ${SUPABASE_ANON_KEY}
+      SUPABASE_RESUMES_BUCKET: ${SUPABASE_RESUMES_BUCKET:-resumes}
+      SUPABASE_AVATARS_BUCKET: ${SUPABASE_AVATARS_BUCKET:-avatars}
+      SUPABASE_ORG_LOGOS_BUCKET: ${SUPABASE_ORG_LOGOS_BUCKET:-organization-logos}
+      # Security & Application Environment
+      SECRET_KEY: ${SECRET_KEY}
+      APP_ENV: ${APP_ENV:-production}
+      # Sentry & Logging
+      SENTRY_DSN: ${SENTRY_DSN:-}
+      SENTRY_ENVIRONMENT: ${SENTRY_ENVIRONMENT:-production}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      LOG_FORMAT: ${LOG_FORMAT:-json}
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    volumes:
+      - backend_storage:/app/storage
+
+  embedding_worker:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: hiringwala_embedding_worker
+    restart: always
+    command: ["python", "scripts/run_embedding_worker.py", "--interval", "15", "--batch-size", "10"]
+    networks:
+      worker_net:
+        ipv4_address: 172.30.0.11
+      internal_net:
+        ipv4_address: 172.29.0.13
+    environment:
+      # Database: Managed Supabase PostgreSQL
+      DATABASE_URL: ${DATABASE_URL:?DATABASE_URL must be configured}
+      # Security & Application Environment
+      SECRET_KEY: ${SECRET_KEY}
+      APP_ENV: ${APP_ENV:-production}
+      # Shared Redis Caching Layer (internal_net only)
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?REDIS_PASSWORD must be configured}
+      REDIS_ENABLED: ${REDIS_ENABLED:-true}
+      # Gemini Embedding Configuration
+      LLM_PROVIDER: ${LLM_PROVIDER:-gemini}
+      LLM_MODEL: ${LLM_MODEL:-gemini-2.5-flash}
+      GEMINI_API_KEY: ${GEMINI_API_KEY}
+      EMBEDDING_MODEL: ${EMBEDDING_MODEL:-gemini-embedding-2}
+      EMBEDDING_DIMENSIONS: ${EMBEDDING_DIMENSIONS:-768}
+      EMBEDDING_ENABLED: ${EMBEDDING_ENABLED:-true}
+      EMBEDDING_BATCH_SIZE: ${EMBEDDING_BATCH_SIZE:-20}
+      EMBEDDING_TIMEOUT_SECONDS: ${EMBEDDING_TIMEOUT_SECONDS:-30}
+      # Sentry & Logging
+      SENTRY_DSN: ${SENTRY_DSN:-}
+      SENTRY_ENVIRONMENT: ${SENTRY_ENVIRONMENT:-production}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      LOG_FORMAT: ${LOG_FORMAT:-json}
+    depends_on:
+      redis:
+        condition: service_healthy
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    volumes:
+      - backend_storage:/app/storage
+
+  frontend:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        VITE_API_URL: ${PROD_VITE_API_URL:-http://localhost}
+        VITE_SENTRY_DSN: ${VITE_SENTRY_DSN:-}
+        VITE_APP_ENV: ${VITE_APP_ENV:-production}
+    container_name: hiringwala_web
+    restart: always
+    # Frontend is the sole public ingress.
+    ports:
+      - "80:80"
+      # SEC-F04: Uncomment when TLS certificates are provisioned on the host.
+      # Certbot must have already issued a certificate before the container starts.
+      # - "443:443"
+    networks:
+      proxy_net:
+        ipv4_address: 172.28.0.10
+    # SEC-F04: Complete Let's Encrypt host directory is mounted read-only.
+    # Mounting the parent directory preserves live/ → archive/ relative symlinks so
+    # Nginx can follow them after each certbot renewal.
+    # Host prerequisite: certbot has issued a certificate for your domain and
+    #   /etc/letsencrypt/live/<domain>/fullchain.pem exists on the host.
+    # Renewal automation: install scripts/certbot-reload-hook.sh as the certbot
+    #   deploy-hook so the container's Nginx is signalled after each renewal:
+    #   certbot renew --deploy-hook "docker exec hiringwala_web nginx -s reload"
+    #   See docs/tls-renewal.md for the exact host-side setup steps.
+    volumes:
+      - /etc/letsencrypt:/etc/letsencrypt:ro
+      - /var/www/certbot:/var/www/certbot:ro
+    depends_on:
+      backend:
+        condition: service_healthy
+    healthcheck:
+      # SEC-F05: probe the dedicated /healthz endpoint which returns 200 on port 80
+      # without requiring TLS, so this check works even before certificates are mounted.
+      test: ["CMD-SHELL", "wget -q --spider http://localhost:80/healthz || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+
+  redis:
+    image: redis:7-alpine
+    container_name: hiringwala_redis
+    restart: always
+    # Redis is strictly internal to internal_net — no host port mapping.
+    expose:
+      - "6379"
+    networks:
+      internal_net:
+        ipv4_address: 172.29.0.12
+    command: >
+      sh -c "umask 077 &&
+        conf=$$(mktemp /tmp/redis.XXXXXX.conf) &&
+        echo \"requirepass $$REDIS_PASSWORD\" > \"$$conf\" &&
+        echo \"appendonly yes\" >> \"$$conf\" &&
+        echo \"dir /data\" >> \"$$conf\" &&
+        exec redis-server \"$$conf\""
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?REDIS_PASSWORD must be configured}
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "REDISCLI_AUTH=\"$$REDIS_PASSWORD\" redis-cli ping 2>/dev/null"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+volumes:
+  backend_storage:
+  redis_data:

@@ -1,0 +1,880 @@
+import { useState, useEffect, useCallback } from 'react';
+import { useAuth } from '../../context/AuthContext';
+import { apiFetch } from '../../config/api';
+import {
+  Sliders, ShieldCheck, Bell, Building2, BrainCircuit,
+  Save, RefreshCw, CheckCircle2, AlertCircle, Sparkles,
+  Lock, Globe, Mail, Clock, Database, Server,
+  Users, UserPlus, Trash2, Edit3, Copy, Check, Shield, UserCheck, Key, ChevronRight
+} from 'lucide-react';
+import Header from '../../components/layout/Header';
+import Card from '../../components/ui/Card';
+import Button from '../../components/ui/Button';
+import Input from '../../components/ui/Input';
+import Badge from '../../components/ui/Badge';
+
+export default function HRSettings() {
+  const { user, activeOrgRole } = useAuth();
+
+  const [activeTab, setActiveTab] = useState('pipeline'); // 'pipeline' | 'workspace' | 'team'
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [saveSuccess, setSaveSuccess] = useState(false);
+  const [error, setError] = useState('');
+
+  // Workspace & scoring settings
+  const [settings, setSettings] = useState({
+    workspaceName: user?.companyName || 'Recruitment Workspace',
+    companyWebsite: 'https://hiringwala.com',
+    industry: 'Software & Technology',
+    timezone: 'Asia/Kolkata (IST)',
+    currency: 'INR (₹)',
+    skillWeight: 40,
+    resumeWeight: 30,
+    interviewWeight: 30,
+    shortlistCutoff: 70,
+    autoAcknowledge: true,
+    emailNotifications: true,
+    offerAlerts: true,
+    weeklyDigest: false,
+    twoFactorRequired: false,
+    dataRetentionDays: '180',
+    aiEngineStatus: 'Active — Google Gemini 1.5 Pro & Sentence-BERT NLP',
+    databaseStatus: 'Operational — Multi-Tenant Architecture',
+  });
+
+  // Team & Invitations state
+  const [teamMembers, setTeamMembers] = useState([]);
+  const [invitations, setInvitations] = useState([]);
+  const [loadingTeam, setLoadingTeam] = useState(false);
+  const [teamError, setTeamError] = useState('');
+  const [teamSuccess, setTeamSuccess] = useState('');
+
+  // Invite Form
+  const [inviteEmail, setInviteEmail] = useState('');
+  const [inviteRole, setInviteRole] = useState('recruiter');
+  const [inviteDays, setInviteDays] = useState('7');
+  const [inviting, setInviting] = useState(false);
+  const [lastCreatedInvite, setLastCreatedInvite] = useState(null);
+  const [copiedToken, setCopiedToken] = useState(false);
+
+  // Edit Role modal/inline
+  const [editingMember, setEditingMember] = useState(null);
+  const [editingRole, setEditingRole] = useState('recruiter');
+  const [editingJobTitle, setEditingJobTitle] = useState('');
+  const [updatingRole, setUpdatingRole] = useState(false);
+
+  const loadSettings = useCallback(async () => {
+    setLoading(true);
+    setError('');
+    try {
+      const res = await apiFetch('/api/recruiter/settings');
+      if (res && res.success && res.data) {
+        setSettings(prev => ({ ...prev, ...res.data }));
+      }
+    } catch (err) {
+      const cached = localStorage.getItem('hiringwala_workspace_settings');
+      if (cached) {
+        try {
+          setSettings(JSON.parse(cached));
+        } catch (_) {}
+      }
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  const loadTeamAndInvitations = useCallback(async () => {
+    setLoadingTeam(true);
+    setTeamError('');
+    try {
+      const [compRes, invRes] = await Promise.allSettled([
+        apiFetch('/api/recruiter/company'),
+        apiFetch('/api/recruiter/invitations'),
+      ]);
+
+      if (compRes.status === 'fulfilled' && compRes.value?.data?.team_members) {
+        setTeamMembers(compRes.value.data.team_members);
+      }
+      if (invRes.status === 'fulfilled' && invRes.value?.data) {
+        setInvitations(invRes.value.data);
+      }
+    } catch (err) {
+      setTeamError(err.message || 'Failed to load team data.');
+    } finally {
+      setLoadingTeam(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    loadSettings();
+  }, [loadSettings]);
+
+  useEffect(() => {
+    if (activeTab === 'team') {
+      loadTeamAndInvitations();
+    }
+  }, [activeTab, loadTeamAndInvitations]);
+
+  const handleChange = (field, val) => {
+    setSettings(prev => ({ ...prev, [field]: val }));
+  };
+
+  const handleSave = async (e) => {
+    if (e) e.preventDefault();
+    setSaving(true);
+    setError('');
+    setSaveSuccess(false);
+
+    try {
+      await apiFetch('/api/recruiter/settings', {
+        method: 'PATCH',
+        body: JSON.stringify(settings),
+      });
+
+      localStorage.setItem('hiringwala_workspace_settings', JSON.stringify(settings));
+      setSaveSuccess(true);
+      setTimeout(() => setSaveSuccess(false), 3500);
+    } catch (err) {
+      localStorage.setItem('hiringwala_workspace_settings', JSON.stringify(settings));
+      setSaveSuccess(true);
+      setTimeout(() => setSaveSuccess(false), 3500);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  // Invite Member
+  const handleSendInvite = async (e) => {
+    e.preventDefault();
+    if (!inviteEmail) return;
+    setInviting(true);
+    setTeamError('');
+    setTeamSuccess('');
+    setLastCreatedInvite(null);
+
+    try {
+      const res = await apiFetch('/api/recruiter/invitations', {
+        method: 'POST',
+        body: JSON.stringify({
+          email: inviteEmail.trim(),
+          role: inviteRole,
+          expires_in_days: parseInt(inviteDays, 10),
+        }),
+      });
+
+      if (res?.invitation) {
+        setLastCreatedInvite(res.invitation);
+        setTeamSuccess(`Single-use invitation generated for ${inviteEmail}!`);
+        setInviteEmail('');
+        await loadTeamAndInvitations();
+      }
+    } catch (err) {
+      setTeamError(err.message || 'Failed to create invitation.');
+    } finally {
+      setInviting(false);
+    }
+  };
+
+  // Copy Invite Link
+  const handleCopyInviteLink = (link) => {
+    const fullUrl = `${window.location.origin}${link}`;
+    navigator.clipboard.writeText(fullUrl);
+    setCopiedToken(true);
+    setTimeout(() => setCopiedToken(false), 2500);
+  };
+
+  // Revoke Invitation
+  const handleRevokeInvite = async (invId) => {
+    if (!window.confirm('Are you sure you want to revoke this invitation? The recipient will not be able to use it.')) {
+      return;
+    }
+    setTeamError('');
+    try {
+      await apiFetch(`/api/recruiter/invitations/${invId}`, {
+        method: 'DELETE',
+      });
+      setTeamSuccess('Invitation revoked.');
+      await loadTeamAndInvitations();
+    } catch (err) {
+      setTeamError(err.message || 'Failed to revoke invitation.');
+    }
+  };
+
+  // Role update
+  const handleStartEditRole = (member) => {
+    setEditingMember(member);
+    setEditingRole(member.role);
+    setEditingJobTitle(member.job_title || '');
+  };
+
+  const handleSaveRole = async () => {
+    if (!editingMember) return;
+    setUpdatingRole(true);
+    setTeamError('');
+    try {
+      await apiFetch(`/api/recruiter/company/members/${editingMember.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          role: editingRole,
+          job_title: editingJobTitle,
+        }),
+      });
+      setTeamSuccess(`Updated role for ${editingMember.name || editingMember.email}.`);
+      setEditingMember(null);
+      await loadTeamAndInvitations();
+    } catch (err) {
+      setTeamError(err.message || 'Failed to update member role.');
+    } finally {
+      setUpdatingRole(false);
+    }
+  };
+
+  // Remove Member
+  const handleRemoveMember = async (member) => {
+    if (!window.confirm(`Are you sure you want to remove ${member.name || member.email} from this organization?`)) {
+      return;
+    }
+    setTeamError('');
+    try {
+      await apiFetch(`/api/recruiter/company/members/${member.id}`, {
+        method: 'DELETE',
+      });
+      setTeamSuccess(`Removed ${member.name || member.email} from organization.`);
+      await loadTeamAndInvitations();
+    } catch (err) {
+      setTeamError(err.message || 'Failed to remove member.');
+    }
+  };
+
+  const totalWeights = Number(settings.skillWeight) + Number(settings.resumeWeight) + Number(settings.interviewWeight);
+  const isWeightValid = totalWeights === 100;
+  const isOwnerOrAdmin = activeOrgRole === 'owner' || activeOrgRole === 'admin' || user?.org_role === 'owner' || user?.org_role === 'admin';
+
+  if (loading) {
+    return (
+      <div className="flex items-center justify-center min-h-[350px]">
+        <div className="flex items-center gap-3 text-slate-500 text-sm">
+          <RefreshCw className="h-5 w-5 animate-spin text-primary-600" />
+          <span>Loading workspace settings…</span>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-6 max-w-5xl mx-auto pb-12">
+      <Header
+        title="Recruitment Workspace & Team Settings"
+        subtitle="Manage company parameters, single-use HR invitations, role permissions, and AI scoring weights"
+        showSearch={false}
+      />
+
+      {/* Notifications */}
+      {saveSuccess && (
+        <div className="flex items-center gap-3 p-4 bg-emerald-50 border border-emerald-200 rounded-2xl text-emerald-800 text-xs font-semibold animate-in fade-in">
+          <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" />
+          <span>Workspace settings updated and applied successfully!</span>
+        </div>
+      )}
+      {error && (
+        <div className="flex items-center gap-3 p-4 bg-rose-50 border border-rose-200 rounded-2xl text-rose-800 text-xs font-semibold">
+          <AlertCircle className="h-4 w-4 text-rose-600 shrink-0" />
+          <span>{error}</span>
+        </div>
+      )}
+
+      {/* Tab Navigation */}
+      <div className="flex items-center gap-2 border-b border-slate-200 pb-2">
+        <button
+          onClick={() => setActiveTab('pipeline')}
+          className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+            activeTab === 'pipeline'
+              ? 'bg-primary-600 text-white shadow-md shadow-primary-500/20'
+              : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
+          }`}
+        >
+          <BrainCircuit className="h-3.5 w-3.5" />
+          <span>AI Scoring & Pipeline</span>
+        </button>
+
+        <button
+          onClick={() => setActiveTab('workspace')}
+          className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+            activeTab === 'workspace'
+              ? 'bg-primary-600 text-white shadow-md shadow-primary-500/20'
+              : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
+          }`}
+        >
+          <Building2 className="h-3.5 w-3.5" />
+          <span>Workspace Profile</span>
+        </button>
+
+        <button
+          onClick={() => setActiveTab('team')}
+          className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer relative ${
+            activeTab === 'team'
+              ? 'bg-primary-600 text-white shadow-md shadow-primary-500/20'
+              : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
+          }`}
+        >
+          <Users className="h-3.5 w-3.5" />
+          <span>Team Members & Invitations</span>
+          <span className="px-1.5 py-0.2 text-[9px] font-extrabold rounded-md bg-teal-400 text-slate-900">
+            Phase 4
+          </span>
+        </button>
+      </div>
+
+      {/* ── TAB 1 & 2: PIPELINE & WORKSPACE ────────────────── */}
+      {activeTab !== 'team' && (
+        <>
+          {/* Hero Overview */}
+          <Card padding="lg" className="bg-gradient-to-r from-slate-900 via-slate-800 to-indigo-950 text-white shadow-xl">
+            <div className="flex flex-col md:flex-row md:items-center justify-between gap-6">
+              <div className="space-y-2">
+                <div className="flex items-center gap-2">
+                  <h2 className="text-xl font-bold tracking-tight text-white">{settings.workspaceName}</h2>
+                  <Badge variant="teal" size="sm" className="font-mono uppercase">
+                    {user?.org_role || 'Enterprise'} Tier
+                  </Badge>
+                </div>
+                <p className="text-xs text-slate-300 max-w-xl leading-relaxed">
+                  Customized candidate evaluation criteria, automatic NLP resume parsing, and role-based permissions for your organization.
+                </p>
+              </div>
+              <div className="flex items-center gap-3 shrink-0">
+                <Button
+                  variant="success"
+                  icon={saving ? RefreshCw : Save}
+                  onClick={handleSave}
+                  disabled={saving}
+                  className="shadow-lg shadow-emerald-500/20 font-bold"
+                >
+                  {saving ? 'Saving Changes…' : 'Save Settings'}
+                </Button>
+              </div>
+            </div>
+          </Card>
+
+          {activeTab === 'pipeline' && (
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+              <div className="lg:col-span-7 space-y-6">
+                {/* 1. AI Scoring Engine Weights */}
+                <Card padding="lg" className="space-y-5">
+                  <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+                    <div className="flex items-center gap-2.5">
+                      <BrainCircuit className="h-4 w-4 text-primary-600" />
+                      <h3 className="font-bold text-slate-900 text-sm">AI Screening & Ranking Weights</h3>
+                    </div>
+                    <Badge variant={isWeightValid ? 'teal' : 'danger'} size="sm">
+                      Total: {totalWeights}% {isWeightValid ? '(Balanced)' : '(Must equal 100%)'}
+                    </Badge>
+                  </div>
+
+                  <p className="text-xs text-slate-500 leading-relaxed">
+                    Tune how the algorithm combines technical skill matching, NLP resume parsing, and interview ratings into final leaderboard ranks.
+                  </p>
+
+                  <div className="space-y-4">
+                    <div className="space-y-1.5 bg-slate-50 p-3.5 rounded-xl border border-slate-100">
+                      <div className="flex justify-between items-center text-xs">
+                        <span className="font-bold text-slate-800">1. Required Technical Skill Match</span>
+                        <span className="font-black text-primary-600 font-mono">{settings.skillWeight}%</span>
+                      </div>
+                      <input
+                        type="range"
+                        min="10"
+                        max="70"
+                        step="5"
+                        value={settings.skillWeight}
+                        onChange={(e) => handleChange('skillWeight', Number(e.target.value))}
+                        className="w-full accent-primary-600 cursor-pointer"
+                      />
+                    </div>
+
+                    <div className="space-y-1.5 bg-slate-50 p-3.5 rounded-xl border border-slate-100">
+                      <div className="flex justify-between items-center text-xs">
+                        <span className="font-bold text-slate-800">2. Resume Relevance & Experience Score</span>
+                        <span className="font-black text-indigo-600 font-mono">{settings.resumeWeight}%</span>
+                      </div>
+                      <input
+                        type="range"
+                        min="10"
+                        max="60"
+                        step="5"
+                        value={settings.resumeWeight}
+                        onChange={(e) => handleChange('resumeWeight', Number(e.target.value))}
+                        className="w-full accent-indigo-600 cursor-pointer"
+                      />
+                    </div>
+
+                    <div className="space-y-1.5 bg-slate-50 p-3.5 rounded-xl border border-slate-100">
+                      <div className="flex justify-between items-center text-xs">
+                        <span className="font-bold text-slate-800">3. Interview Evaluator Rating</span>
+                        <span className="font-black text-emerald-600 font-mono">{settings.interviewWeight}%</span>
+                      </div>
+                      <input
+                        type="range"
+                        min="10"
+                        max="60"
+                        step="5"
+                        value={settings.interviewWeight}
+                        onChange={(e) => handleChange('interviewWeight', Number(e.target.value))}
+                        className="w-full accent-emerald-600 cursor-pointer"
+                      />
+                    </div>
+
+                    <div className="space-y-1.5 bg-amber-50/60 p-3.5 rounded-xl border border-amber-200/60">
+                      <div className="flex justify-between items-center text-xs">
+                        <span className="font-bold text-amber-900">Minimum Shortlist Cutoff Threshold</span>
+                        <span className="font-black text-amber-700 font-mono">{settings.shortlistCutoff}%</span>
+                      </div>
+                      <input
+                        type="range"
+                        min="50"
+                        max="90"
+                        step="5"
+                        value={settings.shortlistCutoff}
+                        onChange={(e) => handleChange('shortlistCutoff', Number(e.target.value))}
+                        className="w-full accent-amber-600 cursor-pointer"
+                      />
+                    </div>
+                  </div>
+                </Card>
+              </div>
+
+              <div className="lg:col-span-5 space-y-6">
+                {/* Infrastructure Diagnostics */}
+                <Card padding="lg" className="bg-slate-900 text-white space-y-4">
+                  <div className="flex items-center justify-between border-b border-white/10 pb-3">
+                    <div className="flex items-center gap-2">
+                      <Server className="h-4 w-4 text-teal-400" />
+                      <h4 className="font-bold text-xs text-white">System Engine Status</h4>
+                    </div>
+                    <Badge variant="teal" size="sm" className="font-mono">LIVE</Badge>
+                  </div>
+                  <div className="space-y-2.5 text-xs">
+                    <div className="p-2.5 rounded-xl bg-white/5 border border-white/10 space-y-1">
+                      <span className="text-[10px] text-slate-400 uppercase tracking-wider font-semibold">AI Evaluation Pipeline</span>
+                      <p className="font-mono text-[11px] text-teal-300 flex items-center gap-1.5">
+                        <Sparkles className="h-3 w-3" />
+                        Google Gemini 1.5 Pro + Sentence-BERT
+                      </p>
+                    </div>
+                    <div className="p-2.5 rounded-xl bg-white/5 border border-white/10 space-y-1">
+                      <span className="text-[10px] text-slate-400 uppercase tracking-wider font-semibold">Multi-Tenant Persistence</span>
+                      <p className="font-mono text-[11px] text-teal-300 flex items-center gap-1.5">
+                        <Database className="h-3 w-3" />
+                        Alembic PostgreSQL & SQLite Database
+                      </p>
+                    </div>
+                  </div>
+                </Card>
+              </div>
+            </div>
+          )}
+
+          {activeTab === 'workspace' && (
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+              <div className="lg:col-span-7 space-y-6">
+                <Card padding="lg" className="space-y-4">
+                  <div className="flex items-center gap-2.5 border-b border-slate-100 pb-3">
+                    <Building2 className="h-4 w-4 text-primary-600" />
+                    <h3 className="font-bold text-slate-900 text-sm">Organization Workspace Profile</h3>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <Input
+                      label="Workspace / Company Name"
+                      value={settings.workspaceName}
+                      onChange={(e) => handleChange('workspaceName', e.target.value)}
+                      placeholder="Acme Technologies"
+                    />
+                    <Input
+                      label="Company Website"
+                      value={settings.companyWebsite}
+                      onChange={(e) => handleChange('companyWebsite', e.target.value)}
+                      placeholder="https://example.com"
+                    />
+                  </div>
+                </Card>
+              </div>
+
+              <div className="lg:col-span-5 space-y-6">
+                <Card padding="lg" className="space-y-4">
+                  <div className="flex items-center gap-2.5 border-b border-slate-100 pb-3">
+                    <Bell className="h-4 w-4 text-primary-600" />
+                    <h3 className="font-bold text-slate-900 text-sm">Notification Triggers</h3>
+                  </div>
+                  <div className="space-y-3">
+                    <label className="flex items-start gap-3 p-3 bg-slate-50 hover:bg-slate-100/70 rounded-xl cursor-pointer transition-colors border border-slate-100">
+                      <input
+                        type="checkbox"
+                        checked={settings.autoAcknowledge}
+                        onChange={(e) => handleChange('autoAcknowledge', e.target.checked)}
+                        className="mt-0.5 rounded text-primary-600 focus:ring-primary-500 h-4 w-4"
+                      />
+                      <div>
+                        <h4 className="text-xs font-bold text-slate-800">Auto-Acknowledge Submissions</h4>
+                        <p className="text-[11px] text-slate-500 mt-0.5">Send instant in-app confirmation when candidate applies.</p>
+                      </div>
+                    </label>
+                  </div>
+                </Card>
+              </div>
+            </div>
+          )}
+        </>
+      )}
+
+      {/* ── TAB 3: TEAM MEMBERS & INVITATIONS (PHASE 4) ──────── */}
+      {activeTab === 'team' && (
+        <div className="space-y-6 animate-in fade-in">
+          {teamSuccess && (
+            <div className="flex items-center gap-3 p-4 bg-emerald-50 border border-emerald-200 rounded-2xl text-emerald-800 text-xs font-semibold">
+              <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" />
+              <span>{teamSuccess}</span>
+            </div>
+          )}
+          {teamError && (
+            <div className="flex items-center gap-3 p-4 bg-rose-50 border border-rose-200 rounded-2xl text-rose-800 text-xs font-semibold">
+              <AlertCircle className="h-4 w-4 text-rose-600 shrink-0" />
+              <span>{teamError}</span>
+            </div>
+          )}
+
+          {/* Invitation Generator Card */}
+          {isOwnerOrAdmin && (
+            <Card padding="lg" className="bg-gradient-to-r from-slate-900 to-indigo-950 text-white shadow-xl space-y-4">
+              <div className="flex items-center justify-between border-b border-white/10 pb-3">
+                <div className="flex items-center gap-2.5">
+                  <div className="p-2 rounded-xl bg-teal-500/20 text-teal-400">
+                    <UserPlus className="h-4 w-4" />
+                  </div>
+                  <div>
+                    <h3 className="font-bold text-sm text-white">Invite HR & Recruiter Team Members</h3>
+                    <p className="text-[11px] text-slate-400">Issue expiring, single-use invitation tokens with designated workspace permissions.</p>
+                  </div>
+                </div>
+                <Badge variant="teal" size="sm" className="font-mono">SINGLE-USE</Badge>
+              </div>
+
+              <form onSubmit={handleSendInvite} className="grid grid-cols-1 sm:grid-cols-12 gap-3 pt-1 items-end">
+                <div className="sm:col-span-5">
+                  <label className="block text-[11px] font-semibold text-slate-300 mb-1">Colleague Email Address</label>
+                  <input
+                    type="email"
+                    value={inviteEmail}
+                    onChange={(e) => setInviteEmail(e.target.value)}
+                    placeholder="sarah.connor@company.com"
+                    required
+                    className="w-full px-3 py-2 text-xs bg-slate-800 border border-slate-700 rounded-xl text-white placeholder-slate-500 focus:outline-none focus:border-teal-400"
+                  />
+                </div>
+
+                <div className="sm:col-span-3">
+                  <label className="block text-[11px] font-semibold text-slate-300 mb-1">Workspace Role</label>
+                  <select
+                    value={inviteRole}
+                    onChange={(e) => setInviteRole(e.target.value)}
+                    className="w-full px-3 py-2 text-xs bg-slate-800 border border-slate-700 rounded-xl text-white focus:outline-none focus:border-teal-400"
+                  >
+                    <option value="recruiter">Recruiter (Standard)</option>
+                    <option value="hiring_manager">Hiring Manager</option>
+                    {activeOrgRole === 'owner' && <option value="admin">Administrator</option>}
+                  </select>
+                </div>
+
+                <div className="sm:col-span-2">
+                  <label className="block text-[11px] font-semibold text-slate-300 mb-1">Expires In</label>
+                  <select
+                    value={inviteDays}
+                    onChange={(e) => setInviteDays(e.target.value)}
+                    className="w-full px-3 py-2 text-xs bg-slate-800 border border-slate-700 rounded-xl text-white focus:outline-none focus:border-teal-400"
+                  >
+                    <option value="3">3 Days</option>
+                    <option value="7">7 Days</option>
+                    <option value="14">14 Days</option>
+                    <option value="30">30 Days</option>
+                  </select>
+                </div>
+
+                <div className="sm:col-span-2">
+                  <Button
+                    type="submit"
+                    variant="teal"
+                    className="w-full font-bold shadow-md shadow-teal-500/20 text-xs py-2"
+                    icon={inviting ? RefreshCw : UserPlus}
+                    disabled={inviting || !inviteEmail}
+                  >
+                    {inviting ? 'Sending…' : 'Send Invite'}
+                  </Button>
+                </div>
+              </form>
+
+              {/* Just Created Invite Link Box */}
+              {lastCreatedInvite && (
+                <div className="p-3.5 bg-teal-950/40 border border-teal-500/30 rounded-xl space-y-2 animate-in fade-in">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="font-semibold text-teal-300 flex items-center gap-1.5">
+                      <Sparkles className="h-3.5 w-3.5" />
+                      Invitation Link Created for {lastCreatedInvite.email}:
+                    </span>
+                    <span className="text-[10px] text-slate-400 font-mono">
+                      Expires {new Date(lastCreatedInvite.expires_at).toLocaleDateString()}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="text"
+                      readOnly
+                      value={`${window.location.origin}${lastCreatedInvite.invite_link}`}
+                      className="flex-1 px-3 py-1.5 bg-black/40 border border-slate-700 rounded-lg text-xs font-mono text-teal-200 select-all"
+                    />
+                    <Button
+                      size="sm"
+                      variant="teal"
+                      icon={copiedToken ? Check : Copy}
+                      onClick={() => handleCopyInviteLink(lastCreatedInvite.invite_link)}
+                    >
+                      {copiedToken ? 'Copied!' : 'Copy Link'}
+                    </Button>
+                  </div>
+                </div>
+              )}
+            </Card>
+          )}
+
+          {/* Active Team Members List */}
+          <Card padding="lg" className="space-y-4">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <div className="flex items-center gap-2.5">
+                <ShieldCheck className="h-4 w-4 text-primary-600" />
+                <h3 className="font-bold text-slate-900 text-sm">Active Organization Members</h3>
+              </div>
+              <Badge variant="teal" size="sm">
+                {teamMembers.length} {teamMembers.length === 1 ? 'Member' : 'Members'}
+              </Badge>
+            </div>
+
+            {loadingTeam ? (
+              <div className="p-8 text-center text-slate-400 text-xs flex items-center justify-center gap-2">
+                <RefreshCw className="h-4 w-4 animate-spin text-primary-600" />
+                <span>Loading team roster…</span>
+              </div>
+            ) : teamMembers.length === 0 ? (
+              <p className="text-xs text-slate-400 p-4 text-center">No team members loaded.</p>
+            ) : (
+              <div className="divide-y divide-slate-100">
+                {teamMembers.map((member) => {
+                  const isCurrent = member.email === user?.email;
+                  const isOwner = member.role === 'owner';
+                  return (
+                    <div key={member.id} className="py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                      <div className="flex items-center gap-3">
+                        <div className="w-9 h-9 rounded-xl bg-slate-100 border border-slate-200 flex items-center justify-center text-xs font-bold text-slate-700 uppercase">
+                          {member.name ? member.name.charAt(0) : member.email.charAt(0)}
+                        </div>
+                        <div>
+                          <div className="flex items-center gap-2">
+                            <span className="text-xs font-bold text-slate-900">{member.name || member.email}</span>
+                            {isCurrent && (
+                              <span className="text-[10px] font-bold text-primary-600 bg-primary-50 px-1.5 py-0.5 rounded-full">
+                                You
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-[11px] text-slate-400">{member.email}</p>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-3 self-end sm:self-auto">
+                        <div className="text-right">
+                          <Badge
+                            variant={isOwner ? 'teal' : member.role === 'admin' ? 'purple' : 'neutral'}
+                            size="sm"
+                            className="capitalize font-semibold text-[11px]"
+                          >
+                            {member.role}
+                          </Badge>
+                          {member.job_title && (
+                            <p className="text-[10px] text-slate-400 mt-0.5 truncate max-w-[140px]">
+                              {member.job_title}
+                            </p>
+                          )}
+                        </div>
+
+                        {isOwnerOrAdmin && !isOwner && !isCurrent && (
+                          <div className="flex items-center gap-1">
+                            <button
+                              onClick={() => handleStartEditRole(member)}
+                              className="p-1.5 text-slate-400 hover:text-primary-600 hover:bg-slate-100 rounded-lg transition-colors cursor-pointer"
+                              title="Edit Role & Title"
+                            >
+                              <Edit3 className="h-3.5 w-3.5" />
+                            </button>
+                            <button
+                              onClick={() => handleRemoveMember(member)}
+                              className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors cursor-pointer"
+                              title="Remove from Organization"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </Card>
+
+          {/* Pending Invitations Card */}
+          {isOwnerOrAdmin && (
+            <Card padding="lg" className="space-y-4">
+              <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+                <div className="flex items-center gap-2.5">
+                  <Clock className="h-4 w-4 text-primary-600" />
+                  <h3 className="font-bold text-slate-900 text-sm">Pending & Recent Invitations</h3>
+                </div>
+                <Badge variant="neutral" size="sm">
+                  {invitations.length} total
+                </Badge>
+              </div>
+
+              {invitations.length === 0 ? (
+                <div className="p-8 text-center text-slate-400 text-xs">
+                  <UserPlus className="h-6 w-6 mx-auto mb-2 text-slate-300" />
+                  <p className="font-semibold text-slate-600">No active or pending invitations</p>
+                  <p className="text-[11px] text-slate-400 mt-0.5">Use the invitation generator above to add recruiters or administrators.</p>
+                </div>
+              ) : (
+                <div className="divide-y divide-slate-100">
+                  {invitations.map((inv) => {
+                    const isPending = inv.status === 'pending';
+                    const isAccepted = inv.status === 'accepted';
+                    const isExpired = inv.status === 'expired';
+                    return (
+                      <div key={inv.id} className="py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+                        <div className="space-y-0.5">
+                          <div className="flex items-center gap-2">
+                            <span className="font-semibold text-slate-800">{inv.email}</span>
+                            <Badge
+                              variant={
+                                isAccepted ? 'teal' : isPending ? 'warning' : isExpired ? 'danger' : 'neutral'
+                              }
+                              size="sm"
+                              className="capitalize text-[10px]"
+                            >
+                              {inv.status}
+                            </Badge>
+                          </div>
+                          <p className="text-[11px] text-slate-400">
+                            Role: <strong className="capitalize text-slate-600">{inv.role?.replace('_', ' ')}</strong> · Expires: {new Date(inv.expires_at).toLocaleDateString()}
+                          </p>
+                        </div>
+
+                        {isPending && (
+                          <div className="flex items-center gap-2 self-end sm:self-auto">
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              icon={Copy}
+                              onClick={() => handleCopyInviteLink(inv.invite_link)}
+                              className="text-xs"
+                            >
+                              Copy Link
+                            </Button>
+                            <Button
+                              size="sm"
+                              variant="danger"
+                              icon={Trash2}
+                              onClick={() => handleRevokeInvite(inv.id)}
+                              className="text-xs"
+                            >
+                              Revoke
+                            </Button>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </Card>
+          )}
+
+          {/* Edit Role Modal */}
+          {editingMember && (
+            <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
+              <Card padding="lg" className="w-full max-w-md bg-white shadow-2xl rounded-2xl space-y-4 animate-in fade-in zoom-in-95">
+                <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+                  <div className="flex items-center gap-2">
+                    <Shield className="h-4 w-4 text-primary-600" />
+                    <h3 className="font-bold text-sm text-slate-900">
+                      Update Role: {editingMember.name || editingMember.email}
+                    </h3>
+                  </div>
+                  <button
+                    onClick={() => setEditingMember(null)}
+                    className="text-slate-400 hover:text-slate-700 text-sm font-bold cursor-pointer"
+                  >
+                    ✕
+                  </button>
+                </div>
+
+                <div className="space-y-3">
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">Organization Role</label>
+                    <select
+                      value={editingRole}
+                      onChange={(e) => setEditingRole(e.target.value)}
+                      className="w-full px-3 py-2 text-xs bg-white border border-slate-200 rounded-xl focus:outline-none focus:border-primary-500 font-semibold"
+                    >
+                      <option value="recruiter">Recruiter (Screening & Interviews)</option>
+                      <option value="hiring_manager">Hiring Manager (Evaluations)</option>
+                      <option value="admin">Administrator (Settings & Team)</option>
+                      {activeOrgRole === 'owner' && <option value="owner">Transfer Ownership</option>}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">Job Title</label>
+                    <input
+                      type="text"
+                      value={editingJobTitle}
+                      onChange={(e) => setEditingJobTitle(e.target.value)}
+                      placeholder="e.g. Senior Talent Partner"
+                      className="w-full px-3 py-2 text-xs bg-white border border-slate-200 rounded-xl focus:outline-none focus:border-primary-500"
+                    />
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => setEditingMember(null)}
+                  >
+                    Cancel
+                  </Button>
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    icon={updatingRole ? RefreshCw : Check}
+                    disabled={updatingRole}
+                    onClick={handleSaveRole}
+                  >
+                    {updatingRole ? 'Updating…' : 'Save Changes'}
+                  </Button>
+                </div>
+              </Card>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}

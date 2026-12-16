@@ -1,0 +1,189 @@
+version: "3.8"
+
+services:
+  # ── FastAPI Python Backend ───────────────────────────────────
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: hiringwala_backend
+    restart: unless-stopped
+    ports:
+      - "5000:5000"
+    environment:
+      # Database: Uses Supabase PostgreSQL directly (IPv4 pooler or direct connection)
+      DATABASE_URL: ${DATABASE_URL:-sqlite:///./hiringwala.db}
+
+      # Storage: Uses Supabase Private Storage (with local disk fallback)
+      SUPABASE_URL: ${SUPABASE_URL:-}
+      SUPABASE_SERVICE_ROLE_KEY: ${SUPABASE_SERVICE_ROLE_KEY:-}
+      SUPABASE_ANON_KEY: ${SUPABASE_ANON_KEY:-}
+      SUPABASE_RESUMES_BUCKET: ${SUPABASE_RESUMES_BUCKET:-resumes}
+      SUPABASE_AVATARS_BUCKET: ${SUPABASE_AVATARS_BUCKET:-avatars}
+      SUPABASE_ORG_LOGOS_BUCKET: ${SUPABASE_ORG_LOGOS_BUCKET:-organization-logos}
+
+      # Security & JWT
+      SECRET_KEY: ${SECRET_KEY:?SECRET_KEY must be configured}
+      APP_ENV: ${APP_ENV:-development}
+      PORT: 5000
+      HOST: "0.0.0.0"
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:5173,http://localhost:80,http://localhost:3000,http://localhost,http://127.0.0.1:5173}
+
+      # Redis Caching Layer (Optional performance acceleration)
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?REDIS_PASSWORD must be configured}
+      REDIS_ENABLED: ${REDIS_ENABLED:-true}
+      REDIS_CACHE_TTL_DASHBOARD: ${REDIS_CACHE_TTL_DASHBOARD:-60}
+      REDIS_CACHE_TTL_JOBS: ${REDIS_CACHE_TTL_JOBS:-120}
+      REDIS_CACHE_TTL_ORGANIZATION: ${REDIS_CACHE_TTL_ORGANIZATION:-300}
+
+      # AI & Gemini Screening
+      LLM_PROVIDER: ${LLM_PROVIDER:-heuristic}
+      LLM_MODEL: ${LLM_MODEL:-gemini-2.5-flash}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      EMBEDDING_MODEL: ${EMBEDDING_MODEL:-gemini-embedding-2}
+      EMBEDDING_DIMENSIONS: ${EMBEDDING_DIMENSIONS:-768}
+      EMBEDDING_ENABLED: ${EMBEDDING_ENABLED:-true}
+      EMBEDDING_BATCH_SIZE: ${EMBEDDING_BATCH_SIZE:-20}
+      EMBEDDING_TIMEOUT_SECONDS: ${EMBEDDING_TIMEOUT_SECONDS:-30}
+      SEMANTIC_MATCHING_ENABLED: ${SEMANTIC_MATCHING_ENABLED:-false}
+      SEMANTIC_MATCHING_SHADOW_MODE: ${SEMANTIC_MATCHING_SHADOW_MODE:-true}
+      SEMANTIC_SCORE_ADJUSTMENT_MAX: ${SEMANTIC_SCORE_ADJUSTMENT_MAX:-5.0}
+
+      # Sentry & Structured Logging
+      SENTRY_DSN: ${SENTRY_DSN:-}
+      SENTRY_ENVIRONMENT: ${SENTRY_ENVIRONMENT:-development}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      LOG_FORMAT: ${LOG_FORMAT:-text}
+    depends_on:
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://localhost:5000/api/health/live || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+    volumes:
+      - backend_storage:/app/storage
+
+  # ── Storage Deletion Worker (Durable background retries) ────
+  deletion_worker:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: hiringwala_deletion_worker
+    restart: unless-stopped
+    command: ["python", "scripts/run_deletion_worker.py", "--interval", "15"]
+    environment:
+      DATABASE_URL: ${DATABASE_URL:-sqlite:///./hiringwala.db}
+      SUPABASE_URL: ${SUPABASE_URL:-}
+      SUPABASE_SERVICE_ROLE_KEY: ${SUPABASE_SERVICE_ROLE_KEY:-}
+      SUPABASE_ANON_KEY: ${SUPABASE_ANON_KEY:-}
+      SUPABASE_RESUMES_BUCKET: ${SUPABASE_RESUMES_BUCKET:-resumes}
+      SUPABASE_AVATARS_BUCKET: ${SUPABASE_AVATARS_BUCKET:-avatars}
+      SUPABASE_ORG_LOGOS_BUCKET: ${SUPABASE_ORG_LOGOS_BUCKET:-organization-logos}
+      SECRET_KEY: ${SECRET_KEY:?SECRET_KEY must be configured}
+      APP_ENV: ${APP_ENV:-development}
+      SENTRY_DSN: ${SENTRY_DSN:-}
+      SENTRY_ENVIRONMENT: ${SENTRY_ENVIRONMENT:-development}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      LOG_FORMAT: ${LOG_FORMAT:-text}
+    volumes:
+      - backend_storage:/app/storage
+
+  # ── Embedding Background Worker (Async Gemini embeddings) ───
+  embedding_worker:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: hiringwala_embedding_worker
+    restart: unless-stopped
+    command: ["python", "scripts/run_embedding_worker.py", "--interval", "15", "--batch-size", "10"]
+    environment:
+      DATABASE_URL: ${DATABASE_URL:-sqlite:///./hiringwala.db}
+      SECRET_KEY: ${SECRET_KEY:?SECRET_KEY must be configured}
+      APP_ENV: ${APP_ENV:-development}
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?REDIS_PASSWORD must be configured}
+      REDIS_ENABLED: ${REDIS_ENABLED:-true}
+      LLM_PROVIDER: ${LLM_PROVIDER:-heuristic}
+      LLM_MODEL: ${LLM_MODEL:-gemini-2.5-flash}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      EMBEDDING_MODEL: ${EMBEDDING_MODEL:-gemini-embedding-2}
+      EMBEDDING_DIMENSIONS: ${EMBEDDING_DIMENSIONS:-768}
+      EMBEDDING_ENABLED: ${EMBEDDING_ENABLED:-true}
+      EMBEDDING_BATCH_SIZE: ${EMBEDDING_BATCH_SIZE:-20}
+      EMBEDDING_TIMEOUT_SECONDS: ${EMBEDDING_TIMEOUT_SECONDS:-30}
+      SENTRY_DSN: ${SENTRY_DSN:-}
+      SENTRY_ENVIRONMENT: ${SENTRY_ENVIRONMENT:-development}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      LOG_FORMAT: ${LOG_FORMAT:-text}
+    depends_on:
+      redis:
+        condition: service_healthy
+    volumes:
+      - backend_storage:/app/storage
+
+  # ── React + Vite Frontend (Nginx SPA + Reverse Proxy) ───────
+  frontend:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        VITE_API_URL: ${VITE_API_URL:-http://localhost:5000}
+        VITE_SENTRY_DSN: ${VITE_SENTRY_DSN:-}
+        VITE_APP_ENV: ${VITE_APP_ENV:-development}
+    container_name: hiringwala_frontend
+    restart: unless-stopped
+    ports:
+      - "5173:80"
+      - "80:80"
+    depends_on:
+      backend:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q --spider http://localhost:80/ || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+
+  # ── Redis Cache Service (Lightweight local container) ────────
+  redis:
+    image: redis:7-alpine
+    container_name: hiringwala_redis
+    restart: unless-stopped
+    ports:
+      - "6379:6379"
+
+    command:
+      - sh
+      - -c
+      - |
+        umask 077
+        rm -f /tmp/redis.*.conf
+        conf=$$(mktemp /tmp/redis.XXXXXX.conf) || exit 1
+        if ! {
+          echo "requirepass $$REDIS_PASSWORD"
+          echo "appendonly yes"
+          echo "dir /data"
+        } > "$$conf"; then
+          rm -f "$$conf"
+          exit 1
+        fi
+        exec redis-server "$$conf"
+
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?REDIS_PASSWORD must be configured}
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "REDISCLI_AUTH=\"$$REDIS_PASSWORD\" redis-cli ping 2>/dev/null"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+volumes:
+  backend_storage:
+  redis_data:
+

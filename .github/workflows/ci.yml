@@ -1,0 +1,98 @@
+name: HiringWala CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # ── Backend CI ─────────────────────────────────────────────
+  backend:
+    name: Backend (FastAPI & Tests)
+    runs-on: ubuntu-latest
+
+    env:
+      APP_ENV: test
+      SECRET_KEY: ci_test_secret_key_minimum_32_characters_super_secure
+      DATABASE_URL: sqlite:///./ci_test.db
+      REDIS_ENABLED: "false"
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+          cache-dependency-path: backend/requirements.txt
+
+      - name: Install System Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends tesseract-ocr poppler-utils libpq-dev
+
+      - name: Install Python Dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r backend/requirements.txt
+
+      - name: Python Syntax & App Import Validation
+        run: |
+          python -m py_compile backend/app/main.py
+          PYTHONPATH=backend python -c "import app.main; print('FastAPI app import validated successfully')"
+
+      - name: Run Backend Pytest Suite
+        run: |
+          cd backend
+          pytest tests_py tests/test_dense_ranking.py -v --tb=short
+
+  # ── Frontend CI ────────────────────────────────────────────
+  frontend:
+    name: Frontend (React, Vite & Tests)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+
+      - name: Install Frontend Dependencies
+        run: npm ci
+
+      - name: Run Linter
+        run: npm run lint
+
+      - name: Run Frontend Tests
+        run: npm test
+
+      - name: Build Production Bundle
+        run: npm run build
+        env:
+          VITE_API_URL: http://localhost:5000
+
+  # ── Docker Compose Syntax Validation ───────────────────────
+  docker-compose-validate:
+    name: Docker Compose Validation
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Validate Docker Compose Configuration
+        run: |
+          docker compose config --quiet
+          echo "docker-compose.yml configuration is valid."
+

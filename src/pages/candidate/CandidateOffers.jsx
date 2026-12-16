@@ -1,0 +1,259 @@
+import { useState, useEffect, useCallback } from 'react';
+import { useAuth } from '../../context/AuthContext';
+import { apiFetch } from '../../config/api';
+import {
+  Award, CheckCircle2, XCircle, FileText, Sparkles, RefreshCw,
+  Building2, Calendar, DollarSign, ArrowRight, HeartHandshake, AlertCircle
+} from 'lucide-react';
+import Header from '../../components/layout/Header';
+import Card from '../../components/ui/Card';
+import Badge from '../../components/ui/Badge';
+import Button from '../../components/ui/Button';
+import EmptyState from '../../components/ui/EmptyState';
+import { formatSalary } from '../../utils/helpers';
+
+export default function CandidateOffers() {
+  const { firebaseUser } = useAuth();
+
+  const [offers, setOffers] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const [respondingId, setRespondingId] = useState(null);
+  const [responseSuccess, setResponseSuccess] = useState('');
+
+  const loadOffers = useCallback(async () => {
+    setLoading(true);
+    setError('');
+
+    try {
+      const data = await apiFetch('/api/offers/candidate', {}, firebaseUser);
+      if (data && data.success && Array.isArray(data.data)) {
+        setOffers(data.data);
+      } else {
+        setOffers([]);
+      }
+    } catch (err) {
+      setError(err.message || 'Failed to load your offer letters.');
+    } finally {
+      setLoading(false);
+    }
+  }, [firebaseUser]);
+
+  useEffect(() => {
+    loadOffers();
+  }, [loadOffers]);
+
+  // ── Handle Accept / Decline Respond ───────────────────────
+  const handleRespond = async (offerId, responseType) => {
+    const confirmMsg =
+      responseType === 'accepted'
+        ? 'Accept this official job offer? Congratulations on your new role!'
+        : 'Decline this job offer? This decision is permanent.';
+
+    if (!window.confirm(confirmMsg)) return;
+
+    setRespondingId(offerId);
+    try {
+      await apiFetch(
+        `/api/offers/${offerId}/respond`,
+        {
+          method: 'POST',
+          body: JSON.stringify({ response: responseType }),
+        },
+        firebaseUser
+      );
+
+      setOffers((prev) =>
+        prev.map((o) =>
+          (o.id === offerId || o.offer_id === offerId)
+            ? { ...o, status: responseType, offer_status: responseType }
+            : o
+        )
+      );
+      setResponseSuccess(
+        responseType === 'accepted'
+          ? 'Offer ACCEPTED! Congratulations on your new position!'
+          : 'Offer declined.'
+      );
+      setTimeout(() => setResponseSuccess(''), 5000);
+    } catch (err) {
+      alert(`Failed to update offer response: ${err.message}`);
+    } finally {
+      setRespondingId(null);
+    }
+  };
+
+  return (
+    <div className="space-y-6">
+      <Header
+        title="My Official Digital Offer Letters"
+        subtitle="Review received job offers, compensation packages, joining dates, and accept your offer"
+        showSearch={false}
+        showNotifications={false}
+      />
+
+      {/* Response Alert Banner */}
+      {responseSuccess && (
+        <div className="flex items-center gap-2.5 p-3.5 bg-emerald-50 border border-emerald-200 rounded-2xl text-emerald-800 text-xs font-semibold animate-fadeIn">
+          <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" />
+          <span>{responseSuccess}</span>
+        </div>
+      )}
+
+      {/* Loading state */}
+      {loading && (
+        <div className="flex flex-col items-center justify-center py-20 bg-white rounded-2xl border border-slate-200">
+          <RefreshCw className="h-8 w-8 animate-spin text-primary-500 mb-3" />
+          <p className="text-sm font-semibold text-slate-700">Loading your digital offer letters…</p>
+        </div>
+      )}
+
+      {/* Error state */}
+      {!loading && error && (
+        <div className="p-8 bg-red-50 border border-red-200 rounded-2xl text-center space-y-3 max-w-md mx-auto my-6">
+          <AlertCircle className="h-8 w-8 text-red-500 mx-auto" />
+          <h3 className="font-bold text-red-900 text-sm">Error Loading Offers</h3>
+          <p className="text-xs text-red-700">{error}</p>
+          <Button size="sm" variant="outline" icon={RefreshCw} onClick={loadOffers}>
+            Try Again
+          </Button>
+        </div>
+      )}
+
+      {/* Data List or Empty State */}
+      {!loading && !error && (
+        offers.length === 0 ? (
+          <EmptyState
+            icon={Award}
+            title="No offer letters received yet"
+            description="Complete your scheduled interviews to receive digital offer letters from employers."
+          />
+        ) : (
+          <div className="space-y-6">
+            {offers.map((offer) => {
+              const offerId = offer.id || offer.offer_id;
+              const isAccepted = offer.status === 'accepted' || offer.offer_status === 'accepted';
+              const isDeclined =
+                offer.status === 'declined' ||
+                offer.offer_status === 'declined' ||
+                offer.status === 'rejected';
+              const isPending = !isAccepted && !isDeclined;
+
+              return (
+                <Card
+                  key={offerId}
+                  padding="lg"
+                  className={`transition-all border-2 ${
+                    isAccepted
+                      ? 'border-emerald-400 bg-gradient-to-r from-emerald-50/40 via-white to-white'
+                      : isDeclined
+                      ? 'border-red-200 bg-slate-50'
+                      : 'border-primary-200 shadow-xl'
+                  }`}
+                >
+                  <div className="space-y-6">
+                    {/* Top Header */}
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-slate-200">
+                      <div className="space-y-1">
+                        <div className="flex items-center gap-2">
+                          <Award className="w-5 h-5 text-emerald-600" />
+                          <h3 className="text-xl font-extrabold text-slate-900">
+                            {offer.designation || offer.job_title}
+                          </h3>
+                        </div>
+                        <p className="text-xs font-semibold text-slate-600 flex items-center gap-1.5">
+                          <Building2 className="w-4 h-4 text-slate-400" />
+                          {offer.company_name}
+                        </p>
+                      </div>
+
+                      <Badge
+                        variant={isAccepted ? 'success' : isDeclined ? 'danger' : 'purple'}
+                        size="lg"
+                      >
+                        {isAccepted
+                          ? 'Offer Accepted — Hired!'
+                          : isDeclined
+                          ? 'Offer Declined'
+                          : 'Action Required — Review Offer'}
+                      </Badge>
+                    </div>
+
+                    {/* Celebration Banner for Accepted Offer */}
+                    {isAccepted && (
+                      <div className="p-4 bg-emerald-500/10 border border-emerald-500/30 rounded-2xl flex items-center gap-3 text-emerald-900 text-xs font-bold animate-fadeIn">
+                        <HeartHandshake className="w-6 h-6 text-emerald-600 shrink-0" />
+                        <div>
+                          <p className="text-sm font-extrabold text-emerald-900">
+                            Congratulations! You Accepted this Offer
+                          </p>
+                          <p className="text-emerald-700 font-medium">
+                            Your application status is now updated to HIRED. Welcome to the team!
+                          </p>
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Compensation Details Card */}
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 bg-slate-50 p-4 rounded-2xl border border-slate-100 text-xs">
+                      <div className="p-3 bg-white rounded-xl border border-slate-200/80">
+                        <span className="text-slate-400 text-[10px] uppercase font-bold block">
+                          Annual Compensation / CTC
+                        </span>
+                        <span className="text-lg font-extrabold text-emerald-700 font-mono mt-0.5 block">
+                          {formatSalary(offer.offered_salary || offer.salary)}
+                        </span>
+                      </div>
+
+                      <div className="p-3 bg-white rounded-xl border border-slate-200/80">
+                        <span className="text-slate-400 text-[10px] uppercase font-bold block">
+                          Joining Date
+                        </span>
+                        <span className="text-lg font-extrabold text-slate-900 font-mono mt-0.5 block">
+                          {offer.joining_date}
+                        </span>
+                      </div>
+                    </div>
+
+                    {/* Official Letter Text Preview */}
+                    <div className="p-4 bg-slate-900 text-slate-200 rounded-2xl text-xs font-mono whitespace-pre-wrap leading-relaxed border border-slate-800">
+                      {offer.offer_letter_text ||
+                        `OFFICIAL OFFER OF EMPLOYMENT\n\nDear Candidate,\n\nWe are delighted to extend an offer for ${offer.designation || offer.job_title} at ${offer.company_name}. Compensation: ${formatSalary(offer.offered_salary || offer.salary)}.\n\nWelcome!`}
+                    </div>
+
+                    {/* Actions for Pending Offer */}
+                    {isPending && (
+                      <div className="flex flex-col sm:flex-row items-center justify-end gap-3 pt-2">
+                        <Button
+                          size="md"
+                          variant="outline"
+                          icon={XCircle}
+                          onClick={() => handleRespond(offerId, 'declined')}
+                          disabled={respondingId === offerId}
+                          className="text-red-600 border-red-200 hover:bg-red-50 w-full sm:w-auto"
+                        >
+                          Decline Offer
+                        </Button>
+
+                        <Button
+                          size="md"
+                          variant="primary"
+                          icon={CheckCircle2}
+                          onClick={() => handleRespond(offerId, 'accepted')}
+                          disabled={respondingId === offerId}
+                          className="bg-emerald-600 hover:bg-emerald-700 text-white font-bold w-full sm:w-auto shadow-lg shadow-emerald-600/20"
+                        >
+                          {respondingId === offerId ? 'Accepting…' : 'Accept Official Offer'}
+                        </Button>
+                      </div>
+                    )}
+                  </div>
+                </Card>
+              );
+            })}
+          </div>
+        )
+      )}
+    </div>
+  );
+}
