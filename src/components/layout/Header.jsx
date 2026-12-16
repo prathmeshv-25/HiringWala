@@ -1,8 +1,8 @@
 import { Menu, Search } from 'lucide-react';
-import { useLocation } from 'react-router-dom';
+import { useInRouterContext, useLocation } from 'react-router-dom';
 import NotificationPopover from '../notifications/NotificationPopover';
 
-export default function Header({
+function HeaderContent({
   title,
   subtitle,
   onMenuToggle,
@@ -13,16 +13,8 @@ export default function Header({
   searchPlaceholder = 'Search jobs, candidates, resume skills...',
   actions,
   children,
+  isCandidate = false,
 }) {
-  let isCandidate = false;
-  try {
-    const location = useLocation();
-    isCandidate = location?.pathname ? location.pathname.startsWith('/candidate') : false;
-  } catch {
-    // Graceful fallback if rendered outside Router context (e.g. standalone test)
-    isCandidate = false;
-  }
-
   // In candidate view, notification bell is already in CandidateNav topbar.
   // In HR view, notifications default to true because there is no other topbar notification bell.
   const hasNotifications = showNotifications !== undefined ? showNotifications : !isCandidate;
@@ -74,4 +66,15 @@ export default function Header({
       </div>
     </header>
   );
+}
+
+function RouterHeader(props) {
+  const location = useLocation();
+  const isCandidate = location?.pathname ? location.pathname.startsWith('/candidate') : false;
+  return <HeaderContent {...props} isCandidate={isCandidate} />;
+}
+
+export default function Header(props) {
+  const inRouter = useInRouterContext();
+  return inRouter ? <RouterHeader {...props} /> : <HeaderContent {...props} isCandidate={false} />;
 }

@@ -374,10 +374,13 @@ def test_b6_1_legacy_v1_outdated_and_fail_closed_db_lookup_errors(client: TestCl
         db.query = orig_query
 
 
-def test_b6_1_alembic_migration_upgrade_and_downgrade():
+def test_b6_1_alembic_migration_upgrade_and_downgrade(monkeypatch: pytest.MonkeyPatch):
     """Verifies migrations 0011 and 0012 cleanly upgrade consents columns/default/index and downgrade."""
     from alembic import command
     from alembic.config import Config
+
+    # Isolate Alembic from ambient DATABASE_URL (e.g. CI SQLite file) so it uses the temp DB below.
+    monkeypatch.delenv("DATABASE_URL", raising=False)
 
     backend_dir = Path(__file__).resolve().parent.parent
     with tempfile.TemporaryDirectory() as tmpdir:
