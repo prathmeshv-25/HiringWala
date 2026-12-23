@@ -118,6 +118,7 @@ def _hold_pg_row_lock_until_waiter_blocks(
     holder_locked = threading.Event()
     waiter_entering_lock = threading.Event()
     waiter_acquired = threading.Event()
+    holder_committing = threading.Event()
     holder_committed = threading.Event()
     lock_observations: dict[str, object] = {
         "waiter_blocked_while_holder_uncommitted": False,
@@ -130,9 +131,19 @@ def _hold_pg_row_lock_until_waiter_blocks(
         role = getattr(sess_obj, "info", {}).get("pg_lock_role") if sess_obj is not None else None
         return str(role or threading.current_thread().name)
 
+    def _observe_waiter_after_holder_commit() -> bool:
+        return holder_committing.is_set() and holder_committed.wait(timeout=2.0)
+
     def _tracked_commit(self_sess):
+        is_holder_commit = (
+            _tag_for(self_sess) == holder_thread_name
+            and holder_locked.is_set()
+            and waiter_entering_lock.is_set()
+        )
+        if is_holder_commit:
+            holder_committing.set()
         res = orig_session_commit(self_sess)
-        if _tag_for(self_sess) == holder_thread_name and holder_locked.is_set() and waiter_entering_lock.is_set():
+        if is_holder_commit:
             holder_committed.set()
         return res
 
@@ -153,7 +164,7 @@ def _hold_pg_row_lock_until_waiter_blocks(
             waiter_entering_lock.set()
             row = orig_active_lock(db_arg, uid_arg)
             waiter_acquired.set()
-            lock_observations["waiter_acquired_after_holder_commit"] = holder_committed.is_set()
+            lock_observations["waiter_acquired_after_holder_commit"] = _observe_waiter_after_holder_commit()
             return row
         return orig_active_lock(db_arg, uid_arg)
 
@@ -174,7 +185,7 @@ def _hold_pg_row_lock_until_waiter_blocks(
             waiter_entering_lock.set()
             row = orig_cand_lock(target_db, target_uid)
             waiter_acquired.set()
-            lock_observations["waiter_acquired_after_holder_commit"] = holder_committed.is_set()
+            lock_observations["waiter_acquired_after_holder_commit"] = _observe_waiter_after_holder_commit()
             return row
         return orig_cand_lock(target_db, target_uid)
 
