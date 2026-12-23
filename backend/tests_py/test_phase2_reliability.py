@@ -691,13 +691,19 @@ def test_websocket_handles_db_errors_without_crashing(client: TestClient, db: Se
 # ── 3. Multi-Instance Redis Pub/Sub Delivery ──────────────────────────────────
 
 @pytest.mark.integration
-def test_redis_pubsub_cross_instance_delivery_isolation_and_recovery():
+def test_redis_pubsub_cross_instance_delivery_isolation_and_recovery(
+    monkeypatch: pytest.MonkeyPatch,
+):
     """Simulates two backend instances sharing Redis Pub/Sub:
     - Cross-instance notifications reach only intended user / org recipients.
     - No duplicate delivery on origin instance.
     - Redis outage degrades gracefully without crashing, and reconnection restores delivery.
     - Shutdown cleanly stops Pub/Sub listener and disconnects sockets.
     """
+    import app.services.realtime.connection_manager as cm_module
+
+    # Exercise mocked in-memory Pub/Sub flow even when CI sets REDIS_ENABLED=false.
+    monkeypatch.setattr(cm_module.settings, "redis_enabled", True)
     async def _run():
         broker = InMemoryPubSubBroker()
         redis_mgr_a = MockRedisManager(broker)

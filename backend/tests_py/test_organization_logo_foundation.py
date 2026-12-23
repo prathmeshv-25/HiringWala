@@ -316,7 +316,7 @@ def test_save_organization_logo_supabase_and_local_path_isolation(monkeypatch, t
     org_id = uuid.uuid4()
     logo_bytes = _make_transparent_logo_png((300, 120))
 
-    # 1. Production + successful Supabase upload -> private organization-logos bucket, no local file
+    # 1. Production + successful Supabase upload -> private organization-logos bucket (no auto-creation, no local file)
     monkeypatch.setattr(storage_service.settings, "storage_dir", str(tmp_path))
     monkeypatch.setattr(storage_service.settings, "app_env", "production")
     _configure_supabase(monkeypatch, bucket="custom-org-logos")
@@ -324,8 +324,6 @@ def test_save_organization_logo_supabase_and_local_path_isolation(monkeypatch, t
     calls: list[dict] = []
     outcomes = {
         "POST": [
-            httpx.Response(404, json={"message": "Bucket not found"}),
-            httpx.Response(200, json={"name": "custom-org-logos"}),
             httpx.Response(201, json={"Key": "ok"}),
         ]
     }
@@ -337,8 +335,23 @@ def test_save_organization_logo_supabase_and_local_path_isolation(monkeypatch, t
     assert stored.storage_path.startswith(f"custom-org-logos/{org_id}/")
     assert stored.storage_path.endswith(".webp")
     assert stored.has_transparency is True
-    assert calls[1]["json"] == {"id": "custom-org-logos", "name": "custom-org-logos", "public": False}
+    assert len(calls) == 1
     assert not (tmp_path / "organization-logos").exists()
+
+    # 1b. Development + missing bucket -> auto-creates private bucket (public=False) and retries cleanly
+    monkeypatch.setattr(storage_service.settings, "app_env", "development")
+    dev_calls: list[dict] = []
+    dev_outcomes = {
+        "POST": [
+            httpx.Response(404, json={"message": "Bucket not found"}),
+            httpx.Response(200, json={"name": "custom-org-logos"}),
+            httpx.Response(201, json={"Key": "ok"}),
+        ]
+    }
+    monkeypatch.setattr(httpx, "Client", lambda *a, **kw: _StubHttpxClient(dev_outcomes, dev_calls))
+    dev_stored = save_organization_logo(logo_bytes, org_id)
+    assert dev_stored.storage_provider == "supabase"
+    assert dev_calls[1]["json"] == {"id": "custom-org-logos", "name": "custom-org-logos", "public": False}
 
     # 2. Local fallback in testing -> isolated inside organization-logos/{org_id}/, separate from avatars/resumes
     monkeypatch.setattr(storage_service.settings, "app_env", "testing")
