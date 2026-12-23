@@ -161,9 +161,9 @@ export default function CandidateLogin() {
                 <label htmlFor="candidate-password" className="block text-xs font-semibold text-slate-700">
                   Password
                 </label>
-                <a href="#forgot" onClick={(e) => e.preventDefault()} className="text-xs font-semibold text-primary-600 hover:underline">
+                <Link to="/candidate/forgot-password" className="text-xs font-semibold text-primary-600 hover:underline">
                   Forgot password?
-                </a>
+                </Link>
               </div>
               <Input
                 id="candidate-password"

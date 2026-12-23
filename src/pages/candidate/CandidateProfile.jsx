@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
+import { Link } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import { apiFetch, apiUpload, getApiUrl } from '../../config/api';
 import { applyAvatarUpdateToProfile } from '../../utils/avatarSync';
@@ -7,7 +8,7 @@ import {
   FileText, Upload, Sparkles, Plus, Trash2, Edit2, Save, CheckCircle2,
   X, GitBranch, Link2, Globe, AlertCircle, RefreshCw, ExternalLink, Eye,
   FileCheck, Award, AlertTriangle, ShieldCheck, Download, Calendar, Languages,
-  Camera
+  Camera, Settings
 } from 'lucide-react';
 import Card from '../../components/ui/Card';
 import Button from '../../components/ui/Button';
@@ -16,6 +17,7 @@ import Badge from '../../components/ui/Badge';
 import ProgressBar from '../../components/ui/ProgressBar';
 import Header from '../../components/layout/Header';
 import Avatar from '../../components/ui/Avatar';
+import Modal from '../../components/ui/Modal';
 import CandidateAvatarModal from '../../components/candidate/CandidateAvatarModal';
 
 // ─────────────────────────────────────────────────────────────
@@ -44,40 +46,42 @@ function ExperienceModal({ initial, onSave, onClose }) {
   const set = (k, v) => setForm(f => ({ ...f, [k]: v }));
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-sm p-4">
-      <div className="bg-white rounded-2xl shadow-2xl w-full max-w-lg p-6 space-y-4 animate-fadeIn">
-        <div className="flex items-center justify-between">
-          <h4 className="font-bold text-slate-900 text-base">{initial ? 'Edit Experience' : 'Add Experience'}</h4>
-          <button onClick={onClose} className="text-slate-400 hover:text-slate-700"><X className="h-5 w-5" /></button>
-        </div>
-        <div className="grid grid-cols-2 gap-3">
-          <div className="col-span-2">
-            <Input label="Job / Internship Title *" value={form.title} onChange={e => set('title', e.target.value)} />
-          </div>
-          <Input label="Company *" value={form.company} onChange={e => set('company', e.target.value)} />
-          <Input label="Location (Optional)" value={form.location} onChange={e => set('location', e.target.value)} />
-          <Input label="Start Date *" type="month" value={form.startDate} onChange={e => set('startDate', e.target.value)} />
-          <div>
-            <Input label="End Date" type="month" value={form.endDate} disabled={form.isCurrent} onChange={e => set('endDate', e.target.value)} />
-            <label className="flex items-center gap-2 mt-1.5 text-xs text-slate-600 cursor-pointer">
-              <input type="checkbox" checked={form.isCurrent} onChange={e => set('isCurrent', e.target.checked)} className="accent-primary-600" />
-              Currently working here
-            </label>
-          </div>
-          <div className="col-span-2">
-            <label className="block text-xs font-semibold text-slate-700 mb-1">Description (Optional)</label>
-            <textarea rows={3} value={form.description} onChange={e => set('description', e.target.value)}
-              className="w-full p-3 text-xs bg-white border border-slate-200 rounded-xl focus:border-primary-400 focus:ring-2 focus:ring-primary-100 focus:outline-none resize-none" />
-          </div>
-        </div>
-        <div className="flex gap-2 justify-end pt-2">
-          <Button size="sm" variant="outline" onClick={onClose}>Cancel</Button>
-          <Button size="sm" variant="primary" icon={Save} onClick={() => onSave(form)} disabled={!form.title || !form.company || !form.startDate}>
+    <Modal
+      isOpen
+      onClose={onClose}
+      title={initial ? 'Edit Experience' : 'Add Experience'}
+      description="Add full-time roles, internships, or part-time work history to your profile."
+      size="md"
+      footer={
+        <>
+          <Button type="button" size="sm" variant="outline" onClick={onClose}>Cancel</Button>
+          <Button type="button" size="sm" variant="primary" icon={Save} onClick={() => onSave(form)} disabled={!form.title || !form.company || !form.startDate}>
             Save Experience
           </Button>
+        </>
+      }
+    >
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <div className="sm:col-span-2">
+          <Input label="Job / Internship Title *" value={form.title} onChange={e => set('title', e.target.value)} />
+        </div>
+        <Input label="Company *" value={form.company} onChange={e => set('company', e.target.value)} />
+        <Input label="Location (Optional)" value={form.location} onChange={e => set('location', e.target.value)} />
+        <Input label="Start Date *" type="month" value={form.startDate} onChange={e => set('startDate', e.target.value)} />
+        <div>
+          <Input label="End Date" type="month" value={form.endDate} disabled={form.isCurrent} onChange={e => set('endDate', e.target.value)} />
+          <label className="flex items-center gap-2 mt-1.5 text-xs text-slate-600 cursor-pointer">
+            <input type="checkbox" checked={form.isCurrent} onChange={e => set('isCurrent', e.target.checked)} className="accent-primary-600" />
+            Currently working here
+          </label>
+        </div>
+        <div className="sm:col-span-2">
+          <label className="block text-xs font-semibold text-slate-700 mb-1">Description (Optional)</label>
+          <textarea rows={3} value={form.description} onChange={e => set('description', e.target.value)}
+            className="w-full p-3 text-xs bg-white border border-slate-200 rounded-xl focus:border-primary-400 focus:ring-2 focus:ring-primary-100 focus:outline-none resize-none" />
         </div>
       </div>
-    </div>
+    </Modal>
   );
 }
 
@@ -91,33 +95,35 @@ function ProjectModal({ initial, onSave, onClose }) {
   const set = (k, v) => setForm(f => ({ ...f, [k]: v }));
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-sm p-4">
-      <div className="bg-white rounded-2xl shadow-2xl w-full max-w-lg p-6 space-y-4 animate-fadeIn">
-        <div className="flex items-center justify-between">
-          <h4 className="font-bold text-slate-900 text-base">{initial ? 'Edit Project' : 'Add Project'}</h4>
-          <button onClick={onClose} className="text-slate-400 hover:text-slate-700"><X className="h-5 w-5" /></button>
-        </div>
-        <div className="space-y-3">
-          <Input label="Project Title *" value={form.title} onChange={e => set('title', e.target.value)} />
-          <div>
-            <label className="block text-xs font-semibold text-slate-700 mb-1">Description (Optional)</label>
-            <textarea rows={3} value={form.description} onChange={e => set('description', e.target.value)}
-              className="w-full p-3 text-xs bg-white border border-slate-200 rounded-xl focus:border-primary-400 focus:ring-2 focus:ring-primary-100 focus:outline-none resize-none" />
-          </div>
-          <Input label="Tech Stack (comma-separated)" placeholder="React, FastAPI, PostgreSQL" value={form.techStack} onChange={e => set('techStack', e.target.value)} />
-          <div className="grid grid-cols-2 gap-3">
-            <Input label="GitHub / Repo URL" placeholder="https://github.com/..." value={form.repoUrl} onChange={e => set('repoUrl', e.target.value)} />
-            <Input label="Live Demo URL" placeholder="https://..." value={form.demoUrl} onChange={e => set('demoUrl', e.target.value)} />
-          </div>
-        </div>
-        <div className="flex gap-2 justify-end pt-2">
-          <Button size="sm" variant="outline" onClick={onClose}>Cancel</Button>
-          <Button size="sm" variant="primary" icon={Save} onClick={() => onSave(form)} disabled={!form.title.trim()}>
+    <Modal
+      isOpen
+      onClose={onClose}
+      title={initial ? 'Edit Project' : 'Add Project'}
+      description="Highlight personal, academic, or open-source software projects."
+      size="md"
+      footer={
+        <>
+          <Button type="button" size="sm" variant="outline" onClick={onClose}>Cancel</Button>
+          <Button type="button" size="sm" variant="primary" icon={Save} onClick={() => onSave(form)} disabled={!form.title.trim()}>
             Save Project
           </Button>
+        </>
+      }
+    >
+      <div className="space-y-3">
+        <Input label="Project Title *" value={form.title} onChange={e => set('title', e.target.value)} />
+        <div>
+          <label className="block text-xs font-semibold text-slate-700 mb-1">Description (Optional)</label>
+          <textarea rows={3} value={form.description} onChange={e => set('description', e.target.value)}
+            className="w-full p-3 text-xs bg-white border border-slate-200 rounded-xl focus:border-primary-400 focus:ring-2 focus:ring-primary-100 focus:outline-none resize-none" />
+        </div>
+        <Input label="Tech Stack (comma-separated)" placeholder="React, FastAPI, PostgreSQL" value={form.techStack} onChange={e => set('techStack', e.target.value)} />
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <Input label="GitHub / Repo URL" placeholder="https://github.com/..." value={form.repoUrl} onChange={e => set('repoUrl', e.target.value)} />
+          <Input label="Live Demo URL" placeholder="https://..." value={form.demoUrl} onChange={e => set('demoUrl', e.target.value)} />
         </div>
       </div>
-    </div>
+    </Modal>
   );
 }
 
@@ -131,29 +137,31 @@ function CertificationModal({ initial, onSave, onClose }) {
   const set = (k, v) => setForm(f => ({ ...f, [k]: v }));
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-sm p-4">
-      <div className="bg-white rounded-2xl shadow-2xl w-full max-w-lg p-6 space-y-4 animate-fadeIn">
-        <div className="flex items-center justify-between">
-          <h4 className="font-bold text-slate-900 text-base">{initial ? 'Edit Certification' : 'Add Certification'}</h4>
-          <button onClick={onClose} className="text-slate-400 hover:text-slate-700"><X className="h-5 w-5" /></button>
-        </div>
-        <div className="space-y-3">
-          <Input label="Certification Title *" placeholder="AWS Certified Solutions Architect" value={form.name} onChange={e => set('name', e.target.value)} />
-          <Input label="Issuing Organization" placeholder="Amazon Web Services, Coursera, Google" value={form.issuer} onChange={e => set('issuer', e.target.value)} />
-          <div className="grid grid-cols-2 gap-3">
-            <Input label="Issue Date" type="month" value={form.issueDate} onChange={e => set('issueDate', e.target.value)} />
-            <Input label="Expiry Date (Optional)" type="month" value={form.expiryDate} onChange={e => set('expiryDate', e.target.value)} />
-          </div>
-          <Input label="Credential / Verification URL" placeholder="https://www.credly.com/badges/..." value={form.credentialUrl} onChange={e => set('credentialUrl', e.target.value)} />
-        </div>
-        <div className="flex gap-2 justify-end pt-2">
-          <Button size="sm" variant="outline" onClick={onClose}>Cancel</Button>
-          <Button size="sm" variant="primary" icon={Save} onClick={() => onSave(form)} disabled={!form.name.trim()}>
+    <Modal
+      isOpen
+      onClose={onClose}
+      title={initial ? 'Edit Certification' : 'Add Certification'}
+      description="List verified credentials, licenses, and technical certifications."
+      size="md"
+      footer={
+        <>
+          <Button type="button" size="sm" variant="outline" onClick={onClose}>Cancel</Button>
+          <Button type="button" size="sm" variant="primary" icon={Save} onClick={() => onSave(form)} disabled={!form.name.trim()}>
             Save Certification
           </Button>
+        </>
+      }
+    >
+      <div className="space-y-3">
+        <Input label="Certification Title *" placeholder="AWS Certified Solutions Architect" value={form.name} onChange={e => set('name', e.target.value)} />
+        <Input label="Issuing Organization" placeholder="Amazon Web Services, Coursera, Google" value={form.issuer} onChange={e => set('issuer', e.target.value)} />
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <Input label="Issue Date" type="month" value={form.issueDate} onChange={e => set('issueDate', e.target.value)} />
+          <Input label="Expiry Date (Optional)" type="month" value={form.expiryDate} onChange={e => set('expiryDate', e.target.value)} />
         </div>
+        <Input label="Credential / Verification URL" placeholder="https://www.credly.com/badges/..." value={form.credentialUrl} onChange={e => set('credentialUrl', e.target.value)} />
       </div>
-    </div>
+    </Modal>
   );
 }
 
@@ -677,6 +685,13 @@ export default function CandidateProfile() {
                   {isEligible ? <ShieldCheck className="h-3.5 w-3.5" /> : <AlertTriangle className="h-3.5 w-3.5" />}
                   {isEligible ? 'Eligible to Apply' : 'Profile Incomplete'}
                 </Badge>
+                <Link
+                  to="/candidate/settings"
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-white/10 hover:bg-white/20 px-2.5 py-1 text-xs font-semibold text-white border border-white/15 transition-colors"
+                >
+                  <Settings className="h-3.5 w-3.5" />
+                  <span>Account & AI Settings</span>
+                </Link>
               </div>
               <p className="text-xs text-slate-300 flex items-center gap-1.5">
                 <GraduationCap className="h-4 w-4 text-teal-400 shrink-0" />

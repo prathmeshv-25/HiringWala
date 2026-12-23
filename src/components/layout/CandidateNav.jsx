@@ -7,9 +7,8 @@ import {
   FileText,
   CalendarCheck,
   Award,
-  User,
   LogOut,
-  Bell
+  Settings,
 } from 'lucide-react';
 import Avatar from '../ui/Avatar';
 
@@ -26,6 +25,11 @@ export default function CandidateNav() {
     { name: 'Applications', href: '/candidate/applications', icon: FileText },
     { name: 'Interviews', href: '/candidate/interviews', icon: CalendarCheck },
     { name: 'Offer Letters', href: '/candidate/offers', icon: Award },
+  ];
+
+  const mobileNavLinks = [
+    ...navLinks,
+    { name: 'Settings', href: '/candidate/settings', icon: Settings },
   ];
 
   const handleLogout = () => {
@@ -93,6 +97,20 @@ export default function CandidateNav() {
                 </div>
               </Link>
 
+              {/* Settings link */}
+              <Link
+                to="/candidate/settings"
+                aria-label="Account Settings"
+                title="Settings, Security & AI Privacy"
+                className={`p-2 rounded-xl transition-colors ${
+                  location.pathname.startsWith('/candidate/settings')
+                    ? 'bg-primary-50 text-primary-700'
+                    : 'text-slate-500 hover:text-slate-800 hover:bg-slate-100'
+                }`}
+              >
+                <Settings className="h-4 w-4" />
+              </Link>
+
               {/* Logout button */}
               <button
                 onClick={handleLogout}
@@ -107,21 +125,21 @@ export default function CandidateNav() {
       </header>
 
       {/* Mobile Bottom Navigation Bar */}
-      <div className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-white border-t border-slate-200 px-2 py-1 shadow-lg">
+      <div className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-white border-t border-slate-200 px-1.5 py-1 shadow-lg">
         <div className="flex justify-around items-center">
-          {navLinks.map((link) => {
-            const isActive = location.pathname === link.href;
+          {mobileNavLinks.map((link) => {
+            const isActive = location.pathname === link.href || (link.href !== '/candidate/dashboard' && location.pathname.startsWith(link.href));
             const Icon = link.icon;
             return (
               <Link
                 key={link.name}
                 to={link.href}
-                className={`flex flex-col items-center py-2 px-3 rounded-xl transition-all ${
+                className={`flex flex-col items-center py-1.5 px-2 rounded-xl transition-all ${
                   isActive ? 'text-primary-600 font-semibold' : 'text-slate-500 hover:text-slate-800'
                 }`}
               >
-                <Icon className="h-5 w-5 mb-0.5" />
-                <span className="text-[10px]">{link.name}</span>
+                <Icon className="h-4 w-4 mb-0.5" />
+                <span className="text-[10px] truncate">{link.name}</span>
               </Link>
             );
           })}

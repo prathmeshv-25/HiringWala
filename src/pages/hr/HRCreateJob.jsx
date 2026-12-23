@@ -64,6 +64,7 @@ export default function HRCreateJob() {
             responsibilities: j.responsibilities ? j.responsibilities.split('\n').filter(Boolean) : ['', ''],
             requiredSkills: j.skills_required ? j.skills_required.split(',').map((s) => s.trim()).filter(Boolean) : [],
             status: j.status || 'Active',
+            updatedAt: j.updated_at || j.created_at || '',
           });
         }
       } catch (err) {

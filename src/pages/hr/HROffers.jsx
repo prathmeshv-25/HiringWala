@@ -10,6 +10,7 @@ import Card from '../../components/ui/Card';
 import Badge from '../../components/ui/Badge';
 import Button from '../../components/ui/Button';
 import Modal from '../../components/ui/Modal';
+import ConfirmDialog from '../../components/ui/ConfirmDialog';
 import Input from '../../components/ui/Input';
 import Avatar from '../../components/ui/Avatar';
 import EmptyState from '../../components/ui/EmptyState';
@@ -25,6 +26,9 @@ export default function HROffers() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [actionSuccess, setActionSuccess] = useState('');
+  const [releaseTarget, setReleaseTarget] = useState(null);
+  const [releasingOffer, setReleasingOffer] = useState(false);
+  const [releaseError, setReleaseError] = useState('');
 
   // Draft Modal
   const [showDraftModal, setShowDraftModal] = useState(false);
@@ -125,25 +129,42 @@ export default function HROffers() {
   };
 
   // ── Release Offer ───────────────────────────────────────────
-  const handleReleaseOffer = async (offerId) => {
-    if (!window.confirm('Release this official digital offer letter to the candidate now? Candidate will be notified in their portal.')) {
-      return;
-    }
+  const handleReleaseOffer = (offer) => {
+    const id = typeof offer === 'object' ? (offer.id || offer.offer_id) : offer;
+    setReleaseError('');
+    setReleaseTarget(
+      typeof offer === 'object'
+        ? {
+            id,
+            candidateName: offer.candidate_name || 'the candidate',
+            position: offer.designation || offer.job_title || 'this role',
+            salary: offer.offered_salary,
+          }
+        : { id, candidateName: 'the candidate', position: 'this role' }
+    );
+  };
 
+  const handleConfirmReleaseOffer = async () => {
+    if (!releaseTarget || releasingOffer) return;
+    setReleasingOffer(true);
+    setReleaseError('');
     try {
       await apiFetch(
-        `/api/offers/${offerId}/release`,
+        `/api/offers/${releaseTarget.id}/release`,
         {
           method: 'POST',
         },
         firebaseUser
       );
 
+      setReleaseTarget(null);
       await loadOffers();
       setActionSuccess('Offer letter released and dispatched to candidate!');
       setTimeout(() => setActionSuccess(''), 4000);
     } catch (err) {
-      alert(`Failed to release offer: ${err.message}`);
+      setReleaseError(err.message || 'Failed to release offer.');
+    } finally {
+      setReleasingOffer(false);
     }
   };
 
@@ -293,7 +314,7 @@ export default function HROffers() {
                           size="xs"
                           variant="primary"
                           icon={Send}
-                          onClick={() => handleReleaseOffer(offerId)}
+                          onClick={() => handleReleaseOffer(offer)}
                         >
                           Release Offer
                         </Button>
@@ -444,6 +465,33 @@ export default function HROffers() {
           </div>
         </Modal>
       )}
+
+      <ConfirmDialog
+        isOpen={!!releaseTarget}
+        onClose={() => {
+          if (!releasingOffer) {
+            setReleaseTarget(null);
+            setReleaseError('');
+          }
+        }}
+        onConfirm={handleConfirmReleaseOffer}
+        title="Release Official Offer Letter"
+        description={
+          releaseTarget
+            ? `Dispatch offer for ${releaseTarget.position} to ${releaseTarget.candidateName}${
+                releaseTarget.salary ? ` (${formatSalary(releaseTarget.salary)})` : ''
+              }?`
+            : ''
+        }
+        consequences={[
+          'The candidate will immediately receive an offer notification and be able to accept or decline.',
+          'Application status moves to Offer Extended in your hiring pipeline.',
+        ]}
+        confirmLabel="Release Offer"
+        variant="primary"
+        loading={releasingOffer}
+        error={releaseError}
+      />
     </div>
   );
 }

@@ -213,10 +213,14 @@ export function WebSocketProvider({ children }) {
 
       // Dispatch any general workflow events (application_created, application_status_updated, interview_scheduled, etc.)
       dispatchToSubscribers(type, data);
+
+      if (type === 'application_created') {
+        refreshNotificationsFromApi();
+      }
     } catch (parseErr) {
       console.warn('Failed to parse incoming WebSocket message:', parseErr);
     }
-  }, [dispatchToSubscribers]);
+  }, [dispatchToSubscribers, refreshNotificationsFromApi]);
 
   const getConnector = useCallback(() => {
     if (!connectorRef.current) {

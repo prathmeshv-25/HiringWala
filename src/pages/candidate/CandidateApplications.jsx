@@ -8,6 +8,7 @@ import Badge from '../../components/ui/Badge';
 import Button from '../../components/ui/Button';
 import EmptyState from '../../components/ui/EmptyState';
 import Modal from '../../components/ui/Modal';
+import ConfirmDialog from '../../components/ui/ConfirmDialog';
 import ResumeScoreCard from '../../components/candidate/ResumeScoreCard';
 import TransparencyReportModal from '../../components/candidate/TransparencyReportModal';
 import { Link, useNavigate } from 'react-router-dom';
@@ -210,6 +211,9 @@ export default function CandidateApplications() {
   const [filterTab, setFilterTab] = useState('all'); // 'all', 'actions', 'external'
   const [searchTerm, setSearchTerm] = useState('');
   const [withdrawingId, setWithdrawingId] = useState(null);
+  const [withdrawTarget, setWithdrawTarget] = useState(null);
+  const [withdrawError, setWithdrawError] = useState('');
+  const [withdrawNotice, setWithdrawNotice] = useState('');
   const [expandedScoreCard, setExpandedScoreCard] = useState(false);
 
   // Interview Prep Modal state
@@ -281,17 +285,32 @@ export default function CandidateApplications() {
     return applications.find(a => a.id === selectedAppId) || filteredApps[0] || applications[0] || null;
   }, [applications, selectedAppId, filteredApps]);
 
-  const handleWithdraw = async (appId) => {
-    if (!window.confirm('Withdraw this application? This action cannot be undone.')) return;
+  const handleWithdraw = (app) => {
+    if (!app) return;
+    setWithdrawError('');
+    setWithdrawTarget({
+      id: app.id,
+      jobTitle: app.job_title || app.jobTitle || app.title || 'this position',
+      companyName: app.company_name || app.company || 'the hiring company',
+    });
+  };
+
+  const handleConfirmWithdraw = async () => {
+    if (!withdrawTarget || withdrawingId) return;
+    const { id: appId, jobTitle } = withdrawTarget;
     setWithdrawingId(appId);
+    setWithdrawError('');
     try {
       await apiFetch(`/api/applications/${appId}`, { method: 'DELETE' }, firebaseUser);
       setApplications(prev => prev.filter(a => a.id !== appId));
       if (selectedAppId === appId) {
         setSelectedAppId(null);
       }
+      setWithdrawTarget(null);
+      setWithdrawNotice(`Withdrew your application for ${jobTitle}.`);
+      setTimeout(() => setWithdrawNotice(''), 5000);
     } catch (err) {
-      alert(err.message);
+      setWithdrawError(err.message || 'Failed to withdraw application.');
     } finally {
       setWithdrawingId(null);
     }
@@ -823,9 +842,10 @@ export default function CandidateApplications() {
                     )}
                     {!isSelectedRejected && (
                       <button
-                        onClick={() => handleWithdraw(selectedApp.id)}
+                        type="button"
+                        onClick={() => handleWithdraw(selectedApp)}
                         disabled={withdrawingId === selectedApp.id}
-                        className="text-xs text-slate-400 hover:text-red-600 font-semibold px-2 py-1"
+                        className="text-xs text-slate-400 hover:text-red-600 font-semibold px-2 py-1 cursor-pointer"
                       >
                         {withdrawingId === selectedApp.id ? 'Withdrawing...' : 'Withdraw'}
                       </button>
@@ -918,6 +938,43 @@ export default function CandidateApplications() {
         isOpen={!!transparencyModalApp}
         onClose={() => setTransparencyModalApp(null)}
         application={transparencyModalApp}
+      />
+
+      {withdrawNotice && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed bottom-4 right-4 z-40 rounded-xl bg-slate-900 px-4 py-2.5 text-xs font-semibold text-white shadow-lg"
+        >
+          {withdrawNotice}
+        </div>
+      )}
+
+      <ConfirmDialog
+        isOpen={!!withdrawTarget}
+        onClose={() => {
+          if (!withdrawingId) {
+            setWithdrawTarget(null);
+            setWithdrawError('');
+          }
+        }}
+        onConfirm={handleConfirmWithdraw}
+        title="Withdraw Application"
+        description={
+          withdrawTarget
+            ? `Withdraw your application for ${withdrawTarget.jobTitle} at ${withdrawTarget.companyName}?`
+            : ''
+        }
+        consequences={[
+          'Your application will be removed from the active candidate pipeline.',
+          'Any scheduled interviews or screening reviews linked to this application may be cancelled.',
+          'This action cannot be undone.',
+        ]}
+        confirmLabel="Withdraw Application"
+        cancelLabel="Keep Application"
+        variant="danger"
+        loading={Boolean(withdrawingId)}
+        error={withdrawError}
       />
     </div>
   );
