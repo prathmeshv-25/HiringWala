@@ -665,11 +665,12 @@ async def download_resume(
         except HTTPException:
             raise
         except Exception as e:
-            logger.warning("Unexpected error fetching Supabase resume %s: %s", resume.id, type(e).__name__)
-            raise HTTPException(
-                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                detail="Unable to retrieve resume right now.",
-            ) from e
+            # Fallback to local copy if available
+            local_path = Path(resume.storage_path)
+            if local_path.exists():
+                _audit_download()
+                return FileResponse(path=str(local_path), filename=resume.filename, media_type=media_type)
+            raise HTTPException(status_code=404, detail=f"Failed to fetch resume: {e}")
 
     # 2. Local filesystem storage download
     file_path = Path(resume.storage_path)

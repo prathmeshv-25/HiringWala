@@ -400,13 +400,12 @@ def test_testclient_trusted_in_development_not_production():
             get_settings.cache_clear()
 
     # Production: testclient is NOT trusted (app_env check in _is_trusted_proxy)
-    # Provide valid production settings so Settings validation passes even when CI sets SQLite DATABASE_URL.
+    # We set a valid secret key so Settings can construct without failing the secret_key validator.
     prod_secret = "a" * 64
     with patch.dict(os.environ, {
         "APP_ENV": "production",
         "TRUSTED_PROXIES": "172.28.0.0/28",
         "SECRET_KEY": prod_secret,
-        "DATABASE_URL": "postgresql+psycopg://user:pw@host:5432/db",
     }):
         get_settings.cache_clear()
         try:

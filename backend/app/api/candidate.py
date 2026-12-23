@@ -1171,23 +1171,15 @@ async def retry_resume_extraction(
                 content = download_from_supabase_storage(
                     resume_storage_path, bucket=resume_storage_bucket or "resumes"
                 )
-                storage_dir.mkdir(parents=True, exist_ok=True)
                 temp_download = storage_dir / f"retry_{uuid.uuid4()}_{resume_filename}"
                 with open(temp_download, "wb") as f:
                     f.write(content)
                 target_path = temp_download
-            except HTTPException:
-                raise
             except Exception as dl_err:
-                logger.warning(
-                    "Resume Supabase retrieval failed during retry-extraction (%s): %s",
-                    target_resume_id,
-                    type(dl_err).__name__,
-                )
                 raise HTTPException(
-                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                    detail="Unable to retrieve resume from storage right now.",
-                ) from dl_err
+                    status_code=404,
+                    detail=f"Resume file could not be retrieved from storage for re-extraction: {dl_err}",
+                )
 
     try:
         extraction = extract_resume_text(target_path, resume_file_type)

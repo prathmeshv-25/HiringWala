@@ -614,9 +614,7 @@ def test_b6_3_2_c_regeneration_api_outcomes_and_concurrent_supersession(
         assert r_sup.json()["error_code"] == "EMBEDDING_JOB_SUPERSEDED"
 
 
-def test_b6_3_2_d_alembic_0013_migration_and_logging_and_db_isolation(
-    db: Session, monkeypatch: pytest.MonkeyPatch
-):
+def test_b6_3_2_d_alembic_0013_migration_and_logging_and_db_isolation(db: Session):
     """Verifies B6.3.2-D:
     - Migration 0013 adds lease + separated retry + consent outbox columns/indexes and downgrades cleanly.
     - Programmatic Alembic upgrade does not permanently disable `hiringwala.*` loggers.
@@ -624,9 +622,6 @@ def test_b6_3_2_d_alembic_0013_migration_and_logging_and_db_isolation(
     """
     from alembic import command
     from alembic.config import Config
-
-    # Isolate Alembic from ambient DATABASE_URL (e.g. CI SQLite file) so it uses the temp DB below.
-    monkeypatch.delenv("DATABASE_URL", raising=False)
 
     app_logger = logging.getLogger("hiringwala.embeddings.pipeline")
     assert app_logger.disabled is False

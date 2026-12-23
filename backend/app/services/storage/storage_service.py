@@ -104,28 +104,24 @@ def get_private_org_logos_dir() -> Path:
     return storage_path
 
 
-def has_supabase_service_role_config() -> bool:
-    """Returns True when Supabase URL and service-role credentials are configured."""
-    has_url = bool(settings.supabase_url and settings.supabase_url.strip())
-    has_service_role = bool(settings.supabase_service_role_key and settings.supabase_service_role_key.strip())
-    return has_url and has_service_role
-
-
 def is_supabase_configured() -> bool:
-    """Returns True when privileged Supabase Storage credentials (URL + service role) are configured.
-
-    Private storage buckets require ``SUPABASE_SERVICE_ROLE_KEY`` in both production and
-    development; anon/legacy keys are intentionally excluded so missing service-role config
-    never falls back to anon privileges.
-    """
-    return has_supabase_service_role_config()
+    """Returns True if Supabase URL and access key are configured."""
+    has_url = bool(settings.supabase_url and settings.supabase_url.strip())
+    has_key = bool(
+        settings.supabase_service_role_key
+        or settings.supabase_anon_key
+        or settings.supabase_key
+    )
+    return has_url and has_key
 
 
 def get_supabase_auth_headers() -> dict[str, str]:
-    """Returns service-role authorization headers for private Supabase Storage calls."""
-    key = (settings.supabase_service_role_key or "").strip()
-    if not key:
-        return {}
+    key = (
+        settings.supabase_service_role_key
+        or settings.supabase_key
+        or settings.supabase_anon_key
+        or ""
+    )
     return {
         "Authorization": f"Bearer {key}",
         "apikey": key,
@@ -285,9 +281,6 @@ def upload_to_supabase_storage(
     """Uploads binary content to a private Supabase Storage bucket.
     Returns (storage_path, "supabase"), or ("", "local") on failure.
     """
-    if not is_supabase_configured():
-        return "", "local"
-
     try:
         clean_key = validate_supabase_object_path(object_key, bucket=None)
     except StorageDeleteError as err:
@@ -338,60 +331,25 @@ def upload_to_supabase_storage(
     return "", "local"
 
 
-def download_from_supabase_storage(
-    storage_path: str,
-    bucket: str = "resumes",
-    *,
-    timeout_seconds: float = 15.0,
-) -> bytes:
-    """Fetches private resume bytes from Supabase Storage without leaking upstream details."""
-    if not storage_path or not str(storage_path).strip():
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Resume file not found.",
-        )
-
-    if not is_supabase_configured():
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Remote resume storage is unavailable.",
-        )
-
-    try:
-        clean_key = validate_supabase_object_path(storage_path, bucket=bucket)
-    except StorageDeleteError as err:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Resume file not found.",
-        ) from err
-
+def download_from_supabase_storage(storage_path: str, bucket: str = "resumes") -> bytes:
+    """Fetches private resume bytes from Supabase Storage."""
     base_url = settings.supabase_url.rstrip("/")
     headers = get_supabase_auth_headers()
-    download_url = f"{base_url}/storage/v1/object/{bucket}/{clean_key}"
 
-    try:
-        with httpx.Client(timeout=timeout_seconds) as client:
-            resp = client.get(download_url, headers=headers)
-            if resp.status_code == 200:
-                return resp.content
-            if resp.status_code == 404:
-                raise HTTPException(
-                    status_code=status.HTTP_404_NOT_FOUND,
-                    detail="Resume file not found.",
-                )
-            logger.warning("Supabase resume download failed (%s): status %s.", bucket, resp.status_code)
-            raise HTTPException(
-                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                detail="Unable to retrieve resume right now.",
-            )
-    except HTTPException:
-        raise
-    except Exception as exc:
-        logger.warning("Supabase resume download error (%s): %s.", bucket, type(exc).__name__)
+    # Normalize key (strip leading bucket name if present)
+    clean_key = storage_path
+    if clean_key.startswith(f"{bucket}/"):
+        clean_key = clean_key[len(bucket) + 1:]
+
+    download_url = f"{base_url}/storage/v1/object/{bucket}/{clean_key}"
+    with httpx.Client(timeout=15.0) as client:
+        resp = client.get(download_url, headers=headers)
+        if resp.status_code == 200:
+            return resp.content
         raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Unable to retrieve resume right now.",
-        ) from exc
+            status_code=resp.status_code,
+            detail=f"Failed to retrieve file from Supabase storage: {resp.text}",
+        )
 
 
 def _normalize_supabase_signed_url(base_url: str, signed_path: str) -> str:
@@ -527,7 +485,6 @@ def read_private_storage_bytes(
     *,
     require_avatars_dir: bool = False,
     require_org_logos_dir: bool = False,
-    timeout_seconds: float = 10.0,
 ) -> bytes:
     """Safely reads binary content from validated private local or Supabase storage.
 
@@ -1011,7 +968,7 @@ def _store_sanitized_image(
     supabase_configured = is_supabase_configured()
 
     if in_production and not supabase_configured:
-        logger.error("Production %s upload rejected: remote object storage service role is not configured.", label)
+        logger.error("Production %s upload rejected: remote object storage is not configured.", label)
         raise storage_error_cls(
             f"{label.capitalize()} upload is unavailable because remote object storage is not configured."
         )
@@ -1023,7 +980,6 @@ def _store_sanitized_image(
                 object_key=object_key,
                 content_type=mime_type,
                 bucket=bucket,
-                allow_bucket_creation=not in_production,
             )
         except Exception as exc:
             if in_production:
