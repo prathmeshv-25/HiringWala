@@ -54,6 +54,8 @@ class UserProfileResponse(BaseModel):
     college: str | None = None
     organization_id: str | None = None
     org_role: str | None = None
+    last_login_at: str | None = None
+    password_updated_at: str | None = None
     organizations: list[OrganizationSummary] = []
 
 

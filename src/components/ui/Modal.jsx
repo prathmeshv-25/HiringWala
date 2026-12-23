@@ -2,23 +2,35 @@ import { useEffect, useId, useRef } from 'react';
 import { X } from 'lucide-react';
 import { getFocusableElements, getNextModalFocusTarget } from '../../utils/modalFocus';
 
+/**
+ * Shared accessible modal dialog used across HR and Candidate portals.
+ * Implements WAI-ARIA dialog semantics, keyboard focus trapping, Escape closing,
+ * background scroll lock, and trigger focus restoration on close.
+ */
 export default function Modal({
   isOpen,
   onClose,
   title,
   subtitle,
+  description,
   children,
   footer,
   size = 'md',
+  variant = 'default',
+  loading = false,
   showClose = true,
   closeDisabled = false,
   closeLabel = 'Close dialog',
   ariaLabel,
 }) {
   const titleId = useId();
+  const descriptionId = useId();
   const dialogRef = useRef(null);
   const previousFocusRef = useRef(null);
   const onCloseRef = useRef(onClose);
+
+  const resolvedDescription = description || subtitle || '';
+  const effectiveCloseDisabled = Boolean(closeDisabled || loading);
 
   useEffect(() => {
     onCloseRef.current = onClose;
@@ -43,7 +55,7 @@ export default function Modal({
 
     const handleKeyDown = (e) => {
       if (e.key === 'Escape') {
-        if (!closeDisabled) {
+        if (!effectiveCloseDisabled) {
           e.preventDefault();
           onCloseRef.current?.();
         }
@@ -74,7 +86,7 @@ export default function Modal({
       }
       previousFocusRef.current = null;
     };
-  }, [isOpen, closeDisabled]);
+  }, [isOpen, effectiveCloseDisabled]);
 
   if (!isOpen) return null;
 
@@ -83,50 +95,68 @@ export default function Modal({
     md: 'max-w-xl',
     lg: 'max-w-3xl',
     xl: 'max-w-5xl',
-    full: 'max-w-full m-4'
+    full: 'max-w-full sm:m-4',
   };
 
+  const headerTone = {
+    default: 'border-slate-100',
+    danger: 'border-red-100 bg-red-50/40',
+    warning: 'border-amber-100 bg-amber-50/40',
+    success: 'border-emerald-100 bg-emerald-50/40',
+  }[variant] || 'border-slate-100';
+
   return (
-    <div className="fixed inset-0 z-50 overflow-y-auto animate-fade-in">
+    <div className="fixed inset-0 z-50 overflow-y-auto">
       {/* Backdrop */}
       <div
-        className="fixed inset-0 bg-slate-900/60 backdrop-blur-xs transition-opacity"
+        className="fixed inset-0 bg-slate-900/60 backdrop-blur-xs"
+        aria-hidden="true"
         onClick={() => {
-          if (!closeDisabled) {
+          if (!effectiveCloseDisabled) {
             onClose?.();
           }
         }}
       />
 
-      {/* Modal dialog */}
-      <div className="flex min-h-full items-center justify-center p-4 text-center">
+      {/* Modal dialog container */}
+      <div className="flex min-h-full items-center justify-center p-3 sm:p-4 text-center">
         <div
           ref={dialogRef}
           role="dialog"
           aria-modal="true"
           aria-labelledby={title ? titleId : undefined}
+          aria-describedby={resolvedDescription ? descriptionId : undefined}
           aria-label={!title ? (ariaLabel || 'Dialog') : undefined}
+          aria-busy={loading ? 'true' : undefined}
           tabIndex={-1}
-          className={`relative w-full ${sizes[size]} transform overflow-hidden rounded-2xl bg-white text-left align-middle shadow-2xl transition-all border border-slate-100 focus:outline-none`}
+          className={`relative flex flex-col max-h-[92vh] w-full ${sizes[size] || sizes.md} overflow-hidden rounded-2xl bg-white text-left align-middle shadow-2xl border border-slate-100 focus:outline-none`}
         >
           {/* Header */}
-          {(title || showClose) && (
-            <div className="flex items-center justify-between border-b border-slate-100 px-6 py-4">
-              <div>
-                {title && <h3 id={titleId} className="text-lg font-semibold text-slate-900">{title}</h3>}
-                {subtitle && <p className="text-sm text-slate-500 mt-0.5">{subtitle}</p>}
+          {(title || resolvedDescription || showClose) && (
+            <div className={`flex items-start justify-between gap-3 border-b px-4 sm:px-6 py-4 shrink-0 ${headerTone}`}>
+              <div className="min-w-0">
+                {title && (
+                  <h3 id={titleId} className="text-base sm:text-lg font-semibold text-slate-900 leading-snug">
+                    {title}
+                  </h3>
+                )}
+                {resolvedDescription && (
+                  <p id={descriptionId} className="text-xs sm:text-sm text-slate-500 mt-1 leading-relaxed">
+                    {resolvedDescription}
+                  </p>
+                )}
               </div>
               {showClose && (
                 <button
                   type="button"
                   onClick={() => {
-                    if (!closeDisabled) {
+                    if (!effectiveCloseDisabled) {
                       onClose?.();
                     }
                   }}
-                  disabled={closeDisabled}
+                  disabled={effectiveCloseDisabled}
                   aria-label={closeLabel}
-                  className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-600 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+                  className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-600 transition-colors disabled:opacity-40 disabled:cursor-not-allowed shrink-0"
                 >
                   <X className="h-5 w-5" />
                 </button>
@@ -134,14 +164,14 @@ export default function Modal({
             </div>
           )}
 
-          {/* Content */}
-          <div className="px-6 py-5 max-h-[75vh] overflow-y-auto">
+          {/* Scrollable Content */}
+          <div className="px-4 sm:px-6 py-4 sm:py-5 overflow-y-auto flex-1">
             {children}
           </div>
 
           {/* Footer */}
           {footer && (
-            <div className="flex items-center justify-end gap-3 border-t border-slate-100 bg-slate-50/50 px-6 py-4">
+            <div className="flex flex-col-reverse sm:flex-row sm:items-center sm:justify-end gap-2.5 sm:gap-3 border-t border-slate-100 bg-slate-50/70 px-4 sm:px-6 py-3.5 sm:py-4 shrink-0">
               {footer}
             </div>
           )}

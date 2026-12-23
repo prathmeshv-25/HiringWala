@@ -1,5 +1,6 @@
 import uuid
-from sqlalchemy import Boolean, ForeignKey, Index, String, Text
+from sqlalchemy import Boolean, ForeignKey, Index, JSON, String, Text
+from sqlalchemy.dialects import postgresql
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.core.database import Base
@@ -23,3 +24,21 @@ class Notification(Base, TimestampMixin):
     is_read: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False, index=True)
 
     user: Mapped["User"] = relationship(back_populates="notifications")
+
+
+class NotificationPreference(Base, TimestampMixin):
+    """Per-user persisted notification channel and event category preferences."""
+
+    __tablename__ = "notification_preferences"
+
+    id: Mapped[uuid.UUID] = mapped_column(GUID(), primary_key=True, default=new_uuid)
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        GUID(), ForeignKey("users.id", ondelete="CASCADE"), unique=True, nullable=False, index=True
+    )
+    preferences: Mapped[dict] = mapped_column(
+        JSON().with_variant(postgresql.JSONB(), "postgresql"),
+        default=dict,
+        nullable=False,
+    )
+
+    user: Mapped["User"] = relationship(back_populates="notification_preference")

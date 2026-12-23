@@ -48,6 +48,22 @@ class Settings(BaseSettings):
     auth_revocation_prefix: str = "auth:revoked:"
     # CORS Allowlist
     cors_origins: str = "http://localhost:5173,http://localhost:3000,http://127.0.0.1:5173,http://localhost:5000"
+    frontend_url: str = "http://localhost:5173"
+
+    # Transactional Email / SMTP Configuration (optional; required for email delivery)
+    smtp_host: str | None = None
+    smtp_port: int = 587
+    smtp_username: str | None = None
+    smtp_password: str | None = None
+    smtp_from_email: str | None = None
+    smtp_from_name: str = "HiringWala"
+    smtp_use_tls: bool = True
+    smtp_use_ssl: bool = False
+    password_reset_token_expire_minutes: int = 30
+
+    @property
+    def email_delivery_configured(self) -> bool:
+        return bool((self.smtp_host or "").strip())
 
     # Storage paths & Supabase Private Storage Configuration
     storage_dir: str = str(Path(__file__).resolve().parent.parent.parent / "storage")

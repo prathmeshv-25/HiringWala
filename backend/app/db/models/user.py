@@ -28,6 +28,11 @@ class User(Base, TimestampMixin):
     avatar_mime_type: Mapped[str | None] = mapped_column(String(100), nullable=True)
     avatar_file_size: Mapped[int | None] = mapped_column(Integer, nullable=True)
     avatar_updated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_login_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_login_ip: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    last_login_user_agent: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    password_updated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    tokens_valid_after: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False, index=True)
     is_verified: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
 
@@ -61,4 +66,13 @@ class User(Base, TimestampMixin):
     )
     consents: Mapped[list["Consent"]] = relationship(
         back_populates="user", cascade="all, delete-orphan"
+    )
+    sessions: Mapped[list["UserSession"]] = relationship(
+        back_populates="user", cascade="all, delete-orphan"
+    )
+    password_reset_tokens: Mapped[list["PasswordResetToken"]] = relationship(
+        back_populates="user", cascade="all, delete-orphan"
+    )
+    notification_preference: Mapped["NotificationPreference | None"] = relationship(
+        back_populates="user", uselist=False, cascade="all, delete-orphan"
     )

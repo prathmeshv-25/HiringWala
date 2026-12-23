@@ -14,9 +14,9 @@ from app.schemas.offer import OfferDraftRequest, OfferStatusUpdateRequest
 from app.services.audit.audit_service import record_audit_log
 from app.services.cache_service import cache_service
 from app.services.notifications.notification_service import (
-    broadcast_notification,
     create_notification,
-    notif_to_dict,
+    flush_notification_outbox,
+    notify_org_recruiters,
 )
 
 router = APIRouter(prefix="/offers", tags=["Job Offers"])
@@ -146,6 +146,7 @@ async def draft_or_create_offer(
     if app.job.organization_id != membership.organization_id and user.role != "admin":
         raise HTTPException(status_code=403, detail="Unauthorized to issue offers for this organization.")
 
+    outbox: list[dict] = []
     try:
         offer = Offer(
             application_id=app.id,
@@ -170,16 +171,17 @@ async def draft_or_create_offer(
         app.status = "offered"
 
         # Stage candidate notification within atomic transaction
-        cand_notif = create_notification(
+        create_notification(
             db=db,
             user_id=app.candidate_id,
             title="Official Job Offer Received! 🎉",
             message=f"Congratulations! {app.job.organization.name} has extended an offer for {app.job.title} at {req.offeredSalary}.",
             notif_type="offer_issued",
+            category="offer_updates",
             link="/candidate/offers",
             broadcast=False,
+            outbox=outbox,
         )
-        notif_payload = notif_to_dict(cand_notif)
 
         record_audit_log(
             db=db,
@@ -199,7 +201,7 @@ async def draft_or_create_offer(
         raise
 
     await cache_service.invalidate_dashboard_caches(app.job.organization_id)
-    broadcast_notification(notif_payload)
+    flush_notification_outbox(outbox)
     return {"success": True, "data": offer_to_dict(offer), "message": "Offer drafted and sent successfully."}
 
 
@@ -298,20 +300,22 @@ async def release_offer(
     if app.job.organization_id != membership.organization_id and user.role != "admin":
         raise HTTPException(status_code=403, detail="Unauthorized to release offers for this organization.")
 
+    outbox: list[dict] = []
     try:
         offer.status = "sent"
         app.status = "offered"
 
-        cand_notif = create_notification(
+        create_notification(
             db=db,
             user_id=app.candidate_id,
             title="Official Job Offer Released! 🎉",
             message=f"Congratulations! {app.job.organization.name} has released your offer for {app.job.title} ({offer.offered_salary}).",
             notif_type="offer_issued",
+            category="offer_updates",
             link="/candidate/offers",
             broadcast=False,
+            outbox=outbox,
         )
-        notif_payload = notif_to_dict(cand_notif)
 
         record_audit_log(
             db=db,
@@ -331,7 +335,7 @@ async def release_offer(
         raise
 
     await cache_service.invalidate_dashboard_caches(app.job.organization_id)
-    broadcast_notification(notif_payload)
+    flush_notification_outbox(outbox)
     return {"success": True, "data": offer_to_dict(offer), "message": "Offer released and dispatched to candidate."}
 
 
@@ -371,46 +375,47 @@ async def respond_to_offer(
         )
 
     canonical_status = "accepted" if response_val == "accepted" else "declined"
+    raw_notes = body.get("reason") or body.get("candidateNotes") or body.get("candidate_notes")
+    cleaned_notes = str(raw_notes).strip()[:2000] if raw_notes and str(raw_notes).strip() else None
+
     cand_msg = (
         f"Congratulations! You accepted the offer for {app.job.title} at {app.job.organization.name if app.job.organization else 'our team'}."
         if canonical_status == "accepted"
         else f"You have declined the offer for {app.job.title}."
     )
 
-    pending_notif_payloads: list[dict] = []
+    outbox: list[dict] = []
     try:
         offer.status = canonical_status
+        if cleaned_notes is not None:
+            offer.candidate_notes = cleaned_notes
         app.status = "hired" if canonical_status == "accepted" else "rejected"
 
         # Notification for candidate (staged in transaction)
-        cand_notif = create_notification(
+        create_notification(
             db=db,
             user_id=app.candidate_id,
             title=f"Offer {canonical_status.title()}",
             message=cand_msg,
             notif_type="offer_status",
+            category="offer_updates",
             link="/candidate/offers",
             broadcast=False,
+            outbox=outbox,
         )
-        pending_notif_payloads.append(notif_to_dict(cand_notif))
 
-        # Notification for recruiter (staged in transaction)
-        recruiter_membership = (
-            db.query(OrganizationMembership)
-            .filter(OrganizationMembership.organization_id == app.job.organization_id)
-            .first()
+        # Notifications for organization recruiters respecting individual offer_responses preferences
+        notify_org_recruiters(
+            db=db,
+            org_id=app.job.organization_id,
+            title=f"Candidate {canonical_status.title()} Offer",
+            message=f"{app.candidate.full_name} has {canonical_status} the employment offer for {app.job.title}.",
+            notif_type="offer_status",
+            category="offer_responses",
+            link="/hr/offers",
+            outbox=outbox,
+            actor_user_id=current_user.id,
         )
-        if recruiter_membership and recruiter_membership.user_id:
-            rec_notif = create_notification(
-                db=db,
-                user_id=recruiter_membership.user_id,
-                title=f"Candidate {canonical_status.title()} Offer",
-                message=f"{app.candidate.full_name} has {canonical_status} the employment offer for {app.job.title}.",
-                notif_type="offer_status",
-                link="/hr/offers",
-                broadcast=False,
-            )
-            pending_notif_payloads.append(notif_to_dict(rec_notif))
 
         record_audit_log(
             db=db,
@@ -419,7 +424,7 @@ async def respond_to_offer(
             entity_id=offer.id,
             user_id=current_user.id,
             organization_id=app.job.organization_id,
-            details={"response": canonical_status},
+            details={"response": canonical_status, "has_reason": cleaned_notes is not None},
             request=request,
         )
 
@@ -431,8 +436,7 @@ async def respond_to_offer(
         raise
 
     await cache_service.invalidate_dashboard_caches(app.job.organization_id)
-    for payload in pending_notif_payloads:
-        broadcast_notification(payload)
+    flush_notification_outbox(outbox)
     return {
         "success": True,
         "data": offer_to_dict(offer),

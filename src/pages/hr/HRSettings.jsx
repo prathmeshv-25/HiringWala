@@ -12,11 +12,18 @@ import Card from '../../components/ui/Card';
 import Button from '../../components/ui/Button';
 import Input from '../../components/ui/Input';
 import Badge from '../../components/ui/Badge';
+import Modal from '../../components/ui/Modal';
+import ConfirmDialog from '../../components/ui/ConfirmDialog';
+import AccountSecuritySection from '../../components/settings/AccountSecuritySection';
+import NotificationPreferencesSection from '../../components/settings/NotificationPreferencesSection';
 
 export default function HRSettings() {
   const { user, activeOrgRole } = useAuth();
 
-  const [activeTab, setActiveTab] = useState('pipeline'); // 'pipeline' | 'workspace' | 'team'
+  const [activeTab, setActiveTab] = useState('pipeline'); // 'pipeline' | 'workspace' | 'team' | 'notifications' | 'security'
+  const [confirmTeamAction, setConfirmTeamAction] = useState(null);
+  const [confirmTeamLoading, setConfirmTeamLoading] = useState(false);
+  const [confirmTeamError, setConfirmTeamError] = useState('');
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [saveSuccess, setSaveSuccess] = useState(false);
@@ -185,20 +192,15 @@ export default function HRSettings() {
   };
 
   // Revoke Invitation
-  const handleRevokeInvite = async (invId) => {
-    if (!window.confirm('Are you sure you want to revoke this invitation? The recipient will not be able to use it.')) {
-      return;
-    }
-    setTeamError('');
-    try {
-      await apiFetch(`/api/recruiter/invitations/${invId}`, {
-        method: 'DELETE',
-      });
-      setTeamSuccess('Invitation revoked.');
-      await loadTeamAndInvitations();
-    } catch (err) {
-      setTeamError(err.message || 'Failed to revoke invitation.');
-    }
+  const handleRevokeInvite = (invId) => {
+    setConfirmTeamError('');
+    setConfirmTeamAction({
+      type: 'revoke-invite',
+      id: invId,
+      title: 'Revoke Pending Invitation',
+      description: 'Are you sure you want to revoke this invitation? The recipient will no longer be able to join the organization using this link.',
+      confirmLabel: 'Revoke Invitation',
+    });
   };
 
   // Role update
@@ -231,19 +233,44 @@ export default function HRSettings() {
   };
 
   // Remove Member
-  const handleRemoveMember = async (member) => {
-    if (!window.confirm(`Are you sure you want to remove ${member.name || member.email} from this organization?`)) {
-      return;
-    }
+  const handleRemoveMember = (member) => {
+    const label = member.name || member.email || 'this team member';
+    setConfirmTeamError('');
+    setConfirmTeamAction({
+      type: 'remove-member',
+      member,
+      title: 'Remove Team Member',
+      description: `Remove ${label} from this organization?`,
+      confirmLabel: 'Remove Member',
+    });
+  };
+
+  const handleConfirmTeamAction = async () => {
+    if (!confirmTeamAction || confirmTeamLoading) return;
+    setConfirmTeamLoading(true);
+    setConfirmTeamError('');
     setTeamError('');
     try {
-      await apiFetch(`/api/recruiter/company/members/${member.id}`, {
-        method: 'DELETE',
-      });
-      setTeamSuccess(`Removed ${member.name || member.email} from organization.`);
+      if (confirmTeamAction.type === 'revoke-invite') {
+        await apiFetch(`/api/recruiter/invitations/${confirmTeamAction.id}`, {
+          method: 'DELETE',
+        });
+        setTeamSuccess('Invitation revoked.');
+      } else if (confirmTeamAction.type === 'remove-member' && confirmTeamAction.member) {
+        const label = confirmTeamAction.member.name || confirmTeamAction.member.email;
+        await apiFetch(`/api/recruiter/company/members/${confirmTeamAction.member.id}`, {
+          method: 'DELETE',
+        });
+        setTeamSuccess(`Removed ${label} from organization.`);
+      }
+      setConfirmTeamAction(null);
       await loadTeamAndInvitations();
     } catch (err) {
-      setTeamError(err.message || 'Failed to remove member.');
+      const msg = err.message || 'Failed to complete requested action.';
+      setConfirmTeamError(msg);
+      setTeamError(msg);
+    } finally {
+      setConfirmTeamLoading(false);
     }
   };
 
@@ -285,8 +312,9 @@ export default function HRSettings() {
       )}
 
       {/* Tab Navigation */}
-      <div className="flex items-center gap-2 border-b border-slate-200 pb-2">
+      <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 pb-2">
         <button
+          type="button"
           onClick={() => setActiveTab('pipeline')}
           className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
             activeTab === 'pipeline'
@@ -299,6 +327,7 @@ export default function HRSettings() {
         </button>
 
         <button
+          type="button"
           onClick={() => setActiveTab('workspace')}
           className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
             activeTab === 'workspace'
@@ -311,6 +340,7 @@ export default function HRSettings() {
         </button>
 
         <button
+          type="button"
           onClick={() => setActiveTab('team')}
           className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer relative ${
             activeTab === 'team'
@@ -320,14 +350,37 @@ export default function HRSettings() {
         >
           <Users className="h-3.5 w-3.5" />
           <span>Team Members & Invitations</span>
-          <span className="px-1.5 py-0.2 text-[9px] font-extrabold rounded-md bg-teal-400 text-slate-900">
-            Phase 4
-          </span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveTab('notifications')}
+          className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+            activeTab === 'notifications'
+              ? 'bg-primary-600 text-white shadow-md shadow-primary-500/20'
+              : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
+          }`}
+        >
+          <Bell className="h-3.5 w-3.5" />
+          <span>Notifications</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveTab('security')}
+          className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+            activeTab === 'security'
+              ? 'bg-primary-600 text-white shadow-md shadow-primary-500/20'
+              : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
+          }`}
+        >
+          <ShieldCheck className="h-3.5 w-3.5" />
+          <span>Security & Sessions</span>
         </button>
       </div>
 
       {/* ── TAB 1 & 2: PIPELINE & WORKSPACE ────────────────── */}
-      {activeTab !== 'team' && (
+      {(activeTab === 'pipeline' || activeTab === 'workspace') && (
         <>
           {/* Hero Overview */}
           <Card padding="lg" className="bg-gradient-to-r from-slate-900 via-slate-800 to-indigo-950 text-white shadow-xl">
@@ -807,74 +860,112 @@ export default function HRSettings() {
           )}
 
           {/* Edit Role Modal */}
-          {editingMember && (
-            <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
-              <Card padding="lg" className="w-full max-w-md bg-white shadow-2xl rounded-2xl space-y-4 animate-in fade-in zoom-in-95">
-                <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-                  <div className="flex items-center gap-2">
-                    <Shield className="h-4 w-4 text-primary-600" />
-                    <h3 className="font-bold text-sm text-slate-900">
-                      Update Role: {editingMember.name || editingMember.email}
-                    </h3>
-                  </div>
-                  <button
-                    onClick={() => setEditingMember(null)}
-                    className="text-slate-400 hover:text-slate-700 text-sm font-bold cursor-pointer"
-                  >
-                    ✕
-                  </button>
-                </div>
+          <Modal
+            isOpen={!!editingMember}
+            onClose={() => {
+              if (!updatingRole) setEditingMember(null);
+            }}
+            title={
+              editingMember
+                ? `Update Role: ${editingMember.name || editingMember.email}`
+                : 'Update Role'
+            }
+            description="Assign an organization role and display title for this member."
+            size="sm"
+            loading={updatingRole}
+            footer={
+              <>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={updatingRole}
+                  onClick={() => setEditingMember(null)}
+                >
+                  Cancel
+                </Button>
+                <Button
+                  type="button"
+                  variant="primary"
+                  size="sm"
+                  icon={updatingRole ? RefreshCw : Check}
+                  disabled={updatingRole}
+                  onClick={handleSaveRole}
+                >
+                  {updatingRole ? 'Updating…' : 'Save Changes'}
+                </Button>
+              </>
+            }
+          >
+            <div className="space-y-3">
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Organization Role
+                </label>
+                <select
+                  value={editingRole}
+                  onChange={(e) => setEditingRole(e.target.value)}
+                  className="w-full px-3 py-2 text-xs bg-white border border-slate-200 rounded-xl focus:outline-none focus:border-primary-500 font-semibold"
+                >
+                  <option value="recruiter">Recruiter (Screening & Interviews)</option>
+                  <option value="hiring_manager">Hiring Manager (Evaluations)</option>
+                  <option value="admin">Administrator (Settings & Team)</option>
+                  {activeOrgRole === 'owner' && <option value="owner">Transfer Ownership</option>}
+                </select>
+              </div>
 
-                <div className="space-y-3">
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1">Organization Role</label>
-                    <select
-                      value={editingRole}
-                      onChange={(e) => setEditingRole(e.target.value)}
-                      className="w-full px-3 py-2 text-xs bg-white border border-slate-200 rounded-xl focus:outline-none focus:border-primary-500 font-semibold"
-                    >
-                      <option value="recruiter">Recruiter (Screening & Interviews)</option>
-                      <option value="hiring_manager">Hiring Manager (Evaluations)</option>
-                      <option value="admin">Administrator (Settings & Team)</option>
-                      {activeOrgRole === 'owner' && <option value="owner">Transfer Ownership</option>}
-                    </select>
-                  </div>
-
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1">Job Title</label>
-                    <input
-                      type="text"
-                      value={editingJobTitle}
-                      onChange={(e) => setEditingJobTitle(e.target.value)}
-                      placeholder="e.g. Senior Talent Partner"
-                      className="w-full px-3 py-2 text-xs bg-white border border-slate-200 rounded-xl focus:outline-none focus:border-primary-500"
-                    />
-                  </div>
-                </div>
-
-                <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onClick={() => setEditingMember(null)}
-                  >
-                    Cancel
-                  </Button>
-                  <Button
-                    variant="primary"
-                    size="sm"
-                    icon={updatingRole ? RefreshCw : Check}
-                    disabled={updatingRole}
-                    onClick={handleSaveRole}
-                  >
-                    {updatingRole ? 'Updating…' : 'Save Changes'}
-                  </Button>
-                </div>
-              </Card>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Job Title
+                </label>
+                <input
+                  type="text"
+                  value={editingJobTitle}
+                  onChange={(e) => setEditingJobTitle(e.target.value)}
+                  placeholder="e.g. Senior Talent Partner"
+                  className="w-full px-3 py-2 text-xs bg-white border border-slate-200 rounded-xl focus:outline-none focus:border-primary-500"
+                />
+              </div>
             </div>
-          )}
+          </Modal>
         </div>
       )}
+
+      {/* ── TAB 4: NOTIFICATION PREFERENCES ────────────────── */}
+      {activeTab === 'notifications' && (
+        <div className="animate-in fade-in">
+          <NotificationPreferencesSection />
+        </div>
+      )}
+
+      {/* ── TAB 5: SECURITY & SESSIONS ─────────────────────── */}
+      {activeTab === 'security' && (
+        <div className="animate-in fade-in">
+          <AccountSecuritySection portal="hr" />
+        </div>
+      )}
+
+      <ConfirmDialog
+        isOpen={!!confirmTeamAction}
+        onClose={() => {
+          if (!confirmTeamLoading) {
+            setConfirmTeamAction(null);
+            setConfirmTeamError('');
+          }
+        }}
+        onConfirm={handleConfirmTeamAction}
+        title={confirmTeamAction?.title || 'Confirm Action'}
+        description={confirmTeamAction?.description}
+        consequences={
+          confirmTeamAction?.type === 'remove-member'
+            ? 'This member immediately loses access to jobs, candidates, and hiring workflows in this organization.'
+            : 'Anyone holding this invite link will be rejected if they attempt to join.'
+        }
+        confirmLabel={confirmTeamAction?.confirmLabel || 'Confirm'}
+        variant="danger"
+        loading={confirmTeamLoading}
+        error={confirmTeamError}
+      />
     </div>
   );
 }
