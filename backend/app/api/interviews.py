@@ -15,9 +15,9 @@ from app.services.audit.audit_service import record_audit_log
 from app.services.cache_service import cache_service
 from app.services.notifications.notification_service import (
     broadcast_interview_event,
-    broadcast_notification,
     create_notification,
-    notif_to_dict,
+    flush_notification_outbox,
+    notify_org_recruiters,
 )
 
 router = APIRouter(prefix="/interviews", tags=["Interviews"])
@@ -152,6 +152,7 @@ async def schedule_interview(
         raise HTTPException(status_code=403, detail="Unauthorized to schedule interviews for this application.")
 
     job_title = app.job.title if app.job else ""
+    outbox: list[dict] = []
     try:
         iv = Interview(
             application_id=app.id,
@@ -171,17 +172,32 @@ async def schedule_interview(
         # Move application to interview_scheduled
         app.status = "interview_scheduled"
 
-        # Stage candidate notification within atomic transaction
-        cand_notif = create_notification(
+        # Stage candidate & org notifications within atomic transaction
+        create_notification(
             db=db,
             user_id=app.candidate_id,
             title="Interview Scheduled! 📅",
             message=f"You have been invited to a {req.roundName} for {job_title} on {req.scheduledAt.strftime('%b %d at %I:%M %p')}.",
             notif_type="interview_invite",
+            category="interview_invites",
             link="/candidate/interviews",
             broadcast=False,
+            outbox=outbox,
         )
-        notif_payload = notif_to_dict(cand_notif)
+
+        if membership and membership.organization_id:
+            cand_name = app.candidate.full_name if app.candidate else "Candidate"
+            notify_org_recruiters(
+                db=db,
+                org_id=membership.organization_id,
+                title=f"Interview Scheduled: {cand_name}",
+                message=f"{user.full_name} scheduled {req.roundName} for {cand_name} ({job_title}).",
+                notif_type="interview_activity",
+                category="interview_activity",
+                link="/hr/interviews",
+                outbox=outbox,
+                actor_user_id=user.id,
+            )
 
         record_audit_log(
             db=db,
@@ -203,7 +219,7 @@ async def schedule_interview(
     await cache_service.invalidate_dashboard_caches(membership.organization_id)
 
     # Real-time broadcasts run only after DB transaction commits
-    broadcast_notification(notif_payload)
+    flush_notification_outbox(outbox)
     broadcast_interview_event(
         event_type="interview_scheduled",
         interview_id=str(iv.id),
@@ -292,6 +308,7 @@ def evaluate_interview(
 
     app = iv.application
     job_title = app.job.title if app.job else ""
+    outbox: list[dict] = []
     try:
         evaluation = InterviewEvaluation(
             interview_id=iv.id,
@@ -320,6 +337,20 @@ def evaluate_interview(
         resume = app.resume_score or 70.0
         app.final_score = round(0.40 * skill + 0.30 * resume + 0.30 * req.overallScore, 1)
 
+        if membership and membership.organization_id:
+            cand_name = app.candidate.full_name if app.candidate else "Candidate"
+            notify_org_recruiters(
+                db=db,
+                org_id=membership.organization_id,
+                title=f"Interview Evaluated: {cand_name}",
+                message=f"{user.full_name} submitted evaluation score {round(float(req.overallScore), 1)}% for {cand_name} ({job_title}).",
+                notif_type="interview_activity",
+                category="interview_activity",
+                link="/hr/rankings",
+                outbox=outbox,
+                actor_user_id=user.id,
+            )
+
         record_audit_log(
             db=db,
             action="interview_evaluated",
@@ -340,6 +371,7 @@ def evaluate_interview(
         db.rollback()
         raise
 
+    flush_notification_outbox(outbox)
     # Real-time broadcast strictly post-commit
     broadcast_interview_event(
         event_type="interview_evaluated",

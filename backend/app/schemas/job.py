@@ -36,17 +36,34 @@ def parse_salary_range_py(val: str | None) -> tuple[float | None, float | None]:
     return min_val, max_val
 
 
+_ALLOWED_JOB_STATUSES = {
+    "draft": "Draft",
+    "active": "Active",
+    "closed": "Closed",
+    "paused": "Paused",
+}
+
+
+def normalize_job_status(val: str | None, default: str = "Active") -> str:
+    if val is None or not str(val).strip():
+        return default
+    cleaned = str(val).strip().lower()
+    if cleaned not in _ALLOWED_JOB_STATUSES:
+        raise ValueError(f"Invalid job status '{val}'. Allowed values: Draft, Active, Paused, Closed.")
+    return _ALLOWED_JOB_STATUSES[cleaned]
+
+
 class JobCreateRequest(BaseModel):
     title: str = Field(..., min_length=2, max_length=255)
     department: str | None = None
-    location: str | None = "Remote"
+    location: str | None = None
     workplaceType: str | None = "Remote"
     employmentType: str | None = "Full-time"
     experienceLevel: str | None = "Mid"
     experienceMin: float | None = 2.0
     educationRequirement: str | None = "Bachelor's Degree"
     requiredWorkAuthorization: str | None = None
-    description: str = Field(..., min_length=10)
+    description: str = ""
     responsibilities: str | None = None
     qualifications: str | None = None
     skillsRequired: str | None = None  # Comma separated
@@ -81,7 +98,23 @@ class JobCreateRequest(BaseModel):
         if not data.get("salaryCurrency"):
             data["salaryCurrency"] = "INR"
 
+        if data.get("description") is None:
+            data["description"] = ""
+
         return data
+
+    @model_validator(mode="after")
+    def validate_status_and_requirements(self):
+        self.title = (self.title or "").strip()
+        self.status = normalize_job_status(self.status, default="Active")
+        desc = (self.description or "").strip()
+        if self.status != "Draft":
+            if len(desc) < 10:
+                raise ValueError("Job description must be at least 10 characters when publishing a job.")
+            if not (self.location or "").strip():
+                self.location = "Remote"
+        self.description = desc
+        return self
 
 
 class JobUpdateRequest(BaseModel):
@@ -128,6 +161,12 @@ class JobUpdateRequest(BaseModel):
 
         return data
 
+    @model_validator(mode="after")
+    def validate_optional_status(self):
+        if self.status is not None:
+            self.status = normalize_job_status(self.status)
+        return self
+
 
 class JobResponse(BaseModel):
     id: str
@@ -152,3 +191,4 @@ class JobResponse(BaseModel):
     status: str = "Active"
     applicants_count: int = 0
     created_at: datetime
+    updated_at: datetime | None = None

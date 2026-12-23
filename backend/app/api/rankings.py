@@ -18,9 +18,9 @@ from app.db.models.user import User
 from app.schemas.screening import RecruiterOverrideRequest
 from app.services.audit.audit_service import record_audit_log
 from app.services.notifications.notification_service import (
-    broadcast_notification,
     create_notification,
-    notif_to_dict,
+    flush_notification_outbox,
+    notify_org_recruiters,
 )
 
 router = APIRouter(prefix="/rankings", tags=["Candidate Rankings & Leaderboard"])
@@ -513,22 +513,39 @@ def set_ranking_decision(
         "under_review": "Application Under Review",
         "interview_scheduled": "Interview Scheduled",
     }
+    cand_category = "shortlist_rejection" if decision in {"shortlisted", "rejected", "hired"} else "application_status"
+    outbox: list[dict] = []
     try:
         app.status = decision
         if notes:
             app.notes = f"{app.notes or ''}\n[Recruiter Decision]: {notes}".strip()
 
         # Stage candidate notification in transaction
-        cand_notif = create_notification(
+        create_notification(
             db=db,
             user_id=app.candidate_id,
             title=title_map.get(decision, "Application Status Updated"),
             message=f"Your application status for {app.job.title} at {app.job.organization.name if app.job.organization else 'our team'} was updated to '{decision.replace('_', ' ').title()}'.",
-            notif_type="application_status",
+            notif_type="shortlist" if decision == "shortlisted" else "application_status",
+            category=cand_category,
             link="/candidate/applications",
             broadcast=False,
+            outbox=outbox,
         )
-        notif_payload = notif_to_dict(cand_notif)
+
+        if membership and membership.organization_id:
+            cand_name = app.candidate.full_name if app.candidate else "Candidate"
+            notify_org_recruiters(
+                db=db,
+                org_id=membership.organization_id,
+                title=f"HR Decision Recorded: {cand_name}",
+                message=f"{user.full_name} set {cand_name} ({app.job.title}) to '{decision.replace('_', ' ').title()}'.",
+                notif_type="shortlist_update",
+                category="shortlist_updates",
+                link=f"/hr/candidates/{app.id}",
+                outbox=outbox,
+                actor_user_id=user.id,
+            )
 
         record_audit_log(
             db=db,
@@ -547,7 +564,7 @@ def set_ranking_decision(
         db.rollback()
         raise
 
-    broadcast_notification(notif_payload)
+    flush_notification_outbox(outbox)
     return {
         "success": True,
         "message": f"Candidate status successfully set to {decision}.",

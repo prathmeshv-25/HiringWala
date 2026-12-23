@@ -18,6 +18,10 @@ from app.db.models.user import User
 from app.schemas.screening import AdHocScoreRequest
 from app.services.audit.audit_service import record_audit_log
 from app.services.llm.heuristics import extract_candidate_heuristics
+from app.services.notifications.notification_service import (
+    flush_notification_outbox,
+    notify_org_recruiters,
+)
 from app.services.scoring.scorer import screen_candidate_three_layer
 from app.services.screening.screening_service import execute_application_screening, parse_job_skills
 
@@ -155,6 +159,21 @@ def screen_application_endpoint(
         raise HTTPException(status_code=403, detail="Unauthorized to trigger screening on this application.")
 
     screening, outcome = execute_application_screening(db, app.id)
+    outbox: list[dict] = []
+    if app.job and app.job.organization_id:
+        cand_name = app.candidate.full_name if app.candidate else "Candidate"
+        notify_org_recruiters(
+            db=db,
+            org_id=app.job.organization_id,
+            title=f"AI Screening Complete: {cand_name}",
+            message=f"3-layer screening scored {cand_name} at {round(float(outcome.overall_score), 1)}% for {app.job.title}.",
+            notif_type="screening_complete",
+            category="ai_screening_complete",
+            link=f"/hr/candidates/{app.id}",
+            outbox=outbox,
+        )
+        db.commit()
+        flush_notification_outbox(outbox)
 
     skill_matches_list = [
         {
@@ -326,7 +345,19 @@ def batch_screen_applications(
         except Exception:
             pass
 
+    outbox: list[dict] = []
     try:
+        if count > 0:
+            notify_org_recruiters(
+                db=db,
+                org_id=job.organization_id,
+                title=f"Batch AI Screening Complete: {job.title}",
+                message=f"Screened {count} application(s) for {job.title}.",
+                notif_type="screening_complete",
+                category="ai_screening_complete",
+                link="/hr/rankings",
+                outbox=outbox,
+            )
         record_audit_log(
             db=db,
             action="batch_screening_run",
@@ -341,5 +372,6 @@ def batch_screen_applications(
     except Exception:
         db.rollback()
         raise
+    flush_notification_outbox(outbox)
 
     return {"success": True, "message": f"Successfully screened {count} applications for {job.title}."}

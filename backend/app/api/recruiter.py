@@ -35,6 +35,10 @@ from app.core.config import get_settings
 from app.services.audit.audit_service import record_audit_log
 from app.services.cache_service import cache_service
 from app.services.consent import ConsentService
+from app.services.notifications.notification_service import (
+    flush_notification_outbox,
+    notify_org_recruiters,
+)
 from app.services.storage.avatar_image_service import MAX_ORG_LOGO_UPLOAD_BYTES
 from app.services.storage.storage_service import (
     append_avatar_version,
@@ -334,7 +338,8 @@ def switch_recruiter_organization(
     db: Annotated[Session, Depends(get_db)],
 ):
     """Switches active organization context and generates a freshly scoped JWT token."""
-    from app.api.auth import build_profile_response
+    from app.api.auth import build_profile_response, _extract_current_payload_from_request, _min_iat_us_for_user
+    from app.db.models.auth_security import UserSession
     user, _ = current_recruiter
     org_id_str = body.get("organization_id") or body.get("organizationId")
     if not org_id_str:
@@ -358,14 +363,28 @@ def switch_recruiter_organization(
         raise HTTPException(status_code=403, detail="You do not have membership in the requested organization.")
 
     target_org = target_membership.organization
+    caller_payload = _extract_current_payload_from_request(request) or {}
+    session_id_str = caller_payload.get("sid")
+    new_access_jti = str(uuid.uuid4())
     new_token = create_access_token(
         user_id=user.id,
         role=user.role,
         email=user.email,
         organization_id=target_org.id,
+        jti=new_access_jti,
+        session_id=session_id_str,
+        min_iat_us=_min_iat_us_for_user(user),
     )
 
     try:
+        if session_id_str:
+            try:
+                sess = db.query(UserSession).filter(UserSession.id == uuid.UUID(str(session_id_str)), UserSession.user_id == user.id).first()
+                if sess:
+                    sess.current_access_jti = new_access_jti
+                    sess.last_active_at = datetime.now(timezone.utc)
+            except (ValueError, TypeError):
+                pass
         record_audit_log(
             db=db,
             action="organization_switched",
@@ -472,6 +491,20 @@ def _create_organization_invitation(
         db.add(invitation)
         db.flush()
 
+        outbox: list[dict] = []
+        notify_org_recruiters(
+            db=db,
+            org_id=org.id,
+            title="Team Invitation Sent",
+            message=f"{user.full_name} invited {email} to join {org.name} as {role.replace('_', ' ').title()}.",
+            notif_type="team_activity",
+            category="team_invitations",
+            link="/hr/settings",
+            outbox=outbox,
+            actor_user_id=user.id,
+            roles=("owner", "admin"),
+        )
+
         record_audit_log(
             db=db,
             action="invitation_created",
@@ -485,6 +518,8 @@ def _create_organization_invitation(
     except Exception:
         db.rollback()
         raise
+
+    flush_notification_outbox(outbox)
 
     return {
         "id": str(invitation.id),
@@ -715,11 +750,25 @@ async def update_team_member_role(
             raise HTTPException(status_code=403, detail="Admins cannot modify other administrators or owners.")
 
     old_role = target_membership.role
+    outbox: list[dict] = []
     try:
         if new_role:
             target_membership.role = new_role
         if "jobTitle" in body or "job_title" in body:
             target_membership.job_title = (body.get("jobTitle") or body.get("job_title") or "").strip()
+
+        notify_org_recruiters(
+            db=db,
+            org_id=org.id,
+            title="Team Role Updated",
+            message=f"{user.full_name} updated {target_membership.user.full_name}'s role to {target_membership.role.replace('_', ' ').title()}.",
+            notif_type="team_activity",
+            category="team_invitations",
+            link="/hr/settings",
+            outbox=outbox,
+            actor_user_id=user.id,
+            roles=("owner", "admin"),
+        )
 
         record_audit_log(
             db=db,
@@ -739,6 +788,7 @@ async def update_team_member_role(
         db.rollback()
         raise
     await cache_service.invalidate_organization_caches(org.id)
+    flush_notification_outbox(outbox)
 
     return {
         "success": True,

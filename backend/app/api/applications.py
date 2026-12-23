@@ -26,7 +26,9 @@ from app.services.notifications.notification_service import (
     broadcast_new_application,
     broadcast_notification,
     create_notification,
+    flush_notification_outbox,
     notif_to_dict,
+    notify_org_recruiters,
 )
 from app.services.profile.profile_completeness_service import calculate_profile_completeness
 from app.services.screening.screening_service import execute_application_screening
@@ -271,6 +273,8 @@ async def submit_application(
     resume_url = req.resumeUrl or req.resume_url or (f"/api/resumes/{resume.id}/download" if resume else None)
     resume_filename = req.resumeFilename or req.resume_filename or (resume.filename if resume else "resume.pdf")
 
+    outbox: list[dict] = []
+    cand_notif_payload: dict | None = None
     try:
         app = Application(
             job_id=job.id,
@@ -287,23 +291,56 @@ async def submit_application(
         db.flush()
 
         # Automatically execute 3-layer screening within savepoint for transactional safety
+        screening_done = False
         try:
             with db.begin_nested():
                 execute_application_screening(db, app.id, auto_commit=False)
+                screening_done = True
         except Exception as screen_err:
             print(f"Warning: automatic screening notice: {screen_err}")
 
-        # Stage confirmation notification inside the same atomic transaction
+        # Stage candidate confirmation & org recruiter alerts atomically
         cand_notif = create_notification(
             db=db,
             user_id=current_user.id,
             title="Application Submitted",
             message=f"Your application for {job.title} at {job.organization.name if job.organization else 'our team'} was successfully received.",
             notif_type="application_status",
+            category="application_status",
             link="/candidate/applications",
             broadcast=False,
+            broadcast_ws=False,
+            outbox=outbox,
         )
-        notif_payload = notif_to_dict(cand_notif)
+        if cand_notif is not None:
+            cand_notif_payload = notif_to_dict(cand_notif)
+
+        notify_org_recruiters(
+            db=db,
+            org_id=job.organization_id,
+            title=f"New Application: {job.title}",
+            message=f"{current_user.full_name} applied for {job.title}.",
+            notif_type="new_application",
+            category="new_applications",
+            link=f"/hr/candidates/{app.id}",
+            outbox=outbox,
+            actor_user_id=current_user.id,
+            broadcast_ws=False,
+        )
+
+        if screening_done and app.ai_score is not None:
+            notify_org_recruiters(
+                db=db,
+                org_id=job.organization_id,
+                title=f"AI Screening Complete: {current_user.full_name}",
+                message=f"Automated 3-layer screening scored {current_user.full_name} at {round(float(app.ai_score), 1)}% for {job.title}.",
+                notif_type="screening_complete",
+                category="ai_screening_complete",
+                link=f"/hr/candidates/{app.id}",
+                outbox=outbox,
+                actor_user_id=current_user.id,
+                broadcast_ws=False,
+            )
 
         record_audit_log(
             db=db,
@@ -323,8 +360,10 @@ async def submit_application(
 
     await cache_service.invalidate_application_caches(org_id=job.organization_id, job_id=job.id)
 
-    # Real-time broadcasts fire only AFTER DB commit succeeds
-    broadcast_notification(notif_payload)
+    # Real-time broadcasts & optional emails fire only AFTER DB commit succeeds
+    if cand_notif_payload is not None:
+        broadcast_notification(cand_notif_payload)
+    flush_notification_outbox(outbox)
     broadcast_new_application(
         application_id=str(app.id),
         job_id=str(job.id),
@@ -506,22 +545,40 @@ async def update_application_status(
     old_status = app.status
     status_label = req.status.replace("_", " ").title()
     job_title = app.job.title if app.job else ""
+    cand_category = "shortlist_rejection" if req.status in {"shortlisted", "rejected", "hired"} else "application_status"
+    outbox: list[dict] = []
     try:
         app.status = req.status
         if req.notes:
             app.notes = f"{app.notes or ''}\n[Status Change Note by {user.full_name}]: {req.notes}".strip()
 
-        # In-app notification for candidate (staged in current transaction)
-        cand_notif = create_notification(
+        # In-app & optional email notification for candidate
+        create_notification(
             db=db,
             user_id=app.candidate_id,
             title=f"Application Status Updated: {status_label}",
             message=f"Your application status for {job_title} was moved to '{status_label}'.",
-            notif_type="application_status",
+            notif_type="shortlist" if req.status == "shortlisted" else "application_status",
+            category=cand_category,
             link="/candidate/applications",
             broadcast=False,
+            outbox=outbox,
         )
-        notif_payload = notif_to_dict(cand_notif)
+
+        if membership and membership.organization_id:
+            cand_name = app.candidate.full_name if app.candidate else "Candidate"
+            notify_org_recruiters(
+                db=db,
+                org_id=membership.organization_id,
+                title=f"Candidate Stage Updated: {cand_name}",
+                message=f"{cand_name} ({job_title}) was moved to '{status_label}' by {user.full_name}.",
+                notif_type="shortlist_update",
+                category="shortlist_updates",
+                link=f"/hr/candidates/{app.id}",
+                outbox=outbox,
+                actor_user_id=user.id,
+                broadcast_ws=False,
+            )
 
         record_audit_log(
             db=db,
@@ -543,7 +600,7 @@ async def update_application_status(
     await cache_service.invalidate_application_caches(org_id=membership.organization_id, job_id=app.job_id)
 
     # Real-time scoped broadcasts execute strictly after commit
-    broadcast_notification(notif_payload)
+    flush_notification_outbox(outbox)
     broadcast_application_update(
         application_id=str(app.id),
         job_id=str(app.job_id),
@@ -576,14 +633,30 @@ def withdraw_application(
     if app.candidate_id != current_user.id and current_user.role != "admin":
         raise HTTPException(status_code=403, detail="You can only withdraw your own applications.")
 
+    outbox: list[dict] = []
+    job_org_id = app.job.organization_id if app.job else None
+    job_title = app.job.title if app.job else "Position"
     try:
+        if job_org_id:
+            notify_org_recruiters(
+                db=db,
+                org_id=job_org_id,
+                title=f"Application Withdrawn: {job_title}",
+                message=f"{current_user.full_name} withdrew their application for {job_title}.",
+                notif_type="shortlist_update",
+                category="shortlist_updates",
+                link="/hr/candidates",
+                outbox=outbox,
+                actor_user_id=current_user.id,
+            )
+
         record_audit_log(
             db=db,
             action="application_withdrawn",
             entity_type="application",
             entity_id=app.id,
             user_id=current_user.id,
-            organization_id=app.job.organization_id,
+            organization_id=job_org_id,
             request=request,
         )
 
@@ -592,4 +665,5 @@ def withdraw_application(
     except Exception:
         db.rollback()
         raise
+    flush_notification_outbox(outbox)
     return {"success": True, "message": "Application withdrawn successfully."}
