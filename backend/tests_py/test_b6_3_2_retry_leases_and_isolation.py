@@ -938,17 +938,13 @@ def test_b6_3_2_postgres_live_leases_concurrent_claims_and_regeneration():
         claim_barrier = threading.Barrier(2)
         claim_results: list[dict[str, int]] = []
         claim_lock = threading.Lock()
+        mock_claim_client = _make_mock_genai_client(lambda **kw: _embed_response([0.55] * _DIM))
 
         def _pg_worker_claim():
             sw = PgSession()
             try:
                 claim_barrier.wait(timeout=5)
-                with patch.object(
-                    embedding_pipeline,
-                    "embedding_service",
-                    EmbeddingService(client=_make_mock_genai_client(lambda **kw: _embed_response([0.55] * _DIM))),
-                ):
-                    st = asyncio.run(claim_and_process_embedding_jobs(sw, batch_size=5, recover_stale=False))
+                st = asyncio.run(claim_and_process_embedding_jobs(sw, batch_size=5, recover_stale=False))
                 with claim_lock:
                     claim_results.append(st)
             finally:
@@ -956,10 +952,18 @@ def test_b6_3_2_postgres_live_leases_concurrent_claims_and_regeneration():
 
         t1 = threading.Thread(target=_pg_worker_claim)
         t2 = threading.Thread(target=_pg_worker_claim)
-        t1.start()
-        t2.start()
-        t1.join(timeout=15)
-        t2.join(timeout=15)
+        with patch.object(
+            embedding_pipeline,
+            "embedding_service",
+            EmbeddingService(client=mock_claim_client),
+        ):
+            t1.start()
+            t2.start()
+            t1.join(timeout=15)
+            t2.join(timeout=15)
+        assert not t1.is_alive() and not t2.is_alive()
+        assert mock_claim_client.aio.models.embed_content.call_count >= 1
+        assert mock_claim_client.models.embed_content.call_count == 0
         assert sum(r["claimed"] for r in claim_results) == 1
         assert sum(r["succeeded"] for r in claim_results) == 1
 

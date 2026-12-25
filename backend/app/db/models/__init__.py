@@ -10,7 +10,8 @@ from app.db.models.application import Application
 from app.db.models.screening import Screening, ScreeningSkillResult
 from app.db.models.interview import Interview, InterviewEvaluation
 from app.db.models.offer import Offer
-from app.db.models.notification import Notification
+from app.db.models.notification import Notification, NotificationPreference
+from app.db.models.auth_security import PasswordResetToken, UserSession
 from app.db.models.audit_log import AuditLog
 from app.db.models.consent import Consent, RetentionPolicy
 from app.db.models.storage_deletion_job import StorageDeletionJob
@@ -39,6 +40,9 @@ __all__ = [
     "InterviewEvaluation",
     "Offer",
     "Notification",
+    "NotificationPreference",
+    "PasswordResetToken",
+    "UserSession",
     "AuditLog",
     "Consent",
     "RetentionPolicy",

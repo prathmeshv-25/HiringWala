@@ -1,6 +1,14 @@
 import { cn, getStatusConfig } from '../../utils/helpers';
 
 export default function Badge({ children, variant = 'default', status, size = 'md', dot = false, className = '' }) {
+  const sizeStyles = {
+    xs: 'px-2 py-0.5 text-[11px]',
+    sm: 'px-2 py-0.5 text-xs',
+    md: 'px-2.5 py-1 text-xs',
+    lg: 'px-3 py-1 text-sm',
+  };
+  const resolvedSize = sizeStyles[size] || sizeStyles.md;
+
   // If status is provided, use status config
   if (status) {
     const config = getStatusConfig(status);
@@ -8,7 +16,7 @@ export default function Badge({ children, variant = 'default', status, size = 'm
       <span
         className={cn(
           'inline-flex items-center gap-1.5 font-medium rounded-full',
-          size === 'sm' ? 'px-2 py-0.5 text-xs' : 'px-2.5 py-1 text-xs',
+          resolvedSize,
           config.color,
           className
         )}
@@ -36,7 +44,7 @@ export default function Badge({ children, variant = 'default', status, size = 'm
     <span
       className={cn(
         'inline-flex items-center gap-1.5 font-medium rounded-full',
-        size === 'sm' ? 'px-2 py-0.5 text-xs' : 'px-2.5 py-1 text-xs',
+        resolvedSize,
         variantStyles[variant] || variantStyles.default,
         className
       )}

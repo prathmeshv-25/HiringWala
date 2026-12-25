@@ -215,11 +215,12 @@ export default function CandidateSignup() {
               </div>
 
               <div>
-                <label htmlFor="c-password" className="block text-xs font-semibold text-slate-700 mb-1">Password * (min. 6 chars)</label>
+                <label htmlFor="c-password" className="block text-xs font-semibold text-slate-700 mb-1">Password * (min. 8 chars, upper, number & symbol)</label>
                 <Input
                   id="c-password"
                   icon={Lock}
                   rightIcon={showPassword ? EyeOff : Eye}
+                  rightIconLabel={showPassword ? 'Hide password' : 'Show password'}
                   onRightIconClick={() => setShowPassword(!showPassword)}
                   type={showPassword ? 'text' : 'password'}
                   placeholder="••••••••"

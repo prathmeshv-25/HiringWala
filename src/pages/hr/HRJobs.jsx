@@ -2,17 +2,29 @@ import { useState, useEffect, useCallback } from 'react';
 import { Link, useOutletContext } from 'react-router-dom';
 import { apiFetch } from '../../config/api';
 import {
-  PlusCircle, Search, Briefcase, Users, CheckCircle, BrainCircuit,
-  RefreshCw, AlertCircle, AlertTriangle, CheckCircle2, XCircle
+  PlusCircle, Search, Briefcase, Users, FileEdit,
+  RefreshCw, AlertCircle, AlertTriangle, CheckCircle2, Clock, Sparkles
 } from 'lucide-react';
 import { formatSalaryRange } from '../../utils/helpers';
+import { normalizeExperienceLevel } from '../../utils/jobNormalization';
 import Header from '../../components/layout/Header';
 import JobTable from '../../components/jobs/JobTable';
 import Button from '../../components/ui/Button';
 import Input from '../../components/ui/Input';
 import Card from '../../components/ui/Card';
 import Modal from '../../components/ui/Modal';
+import ConfirmDialog from '../../components/ui/ConfirmDialog';
 import EmptyState from '../../components/ui/EmptyState';
+import Badge from '../../components/ui/Badge';
+
+function formatShortDate(iso) {
+  if (!iso) return 'Recent';
+  try {
+    return new Date(iso).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+  } catch {
+    return iso.split('T')[0];
+  }
+}
 
 export default function HRJobs() {
   const { onMenuToggle } = useOutletContext() || {};
@@ -21,11 +33,12 @@ export default function HRJobs() {
   const [error, setError] = useState('');
   const [actionSuccess, setActionSuccess] = useState('');
   const [actionLoading, setActionLoading] = useState(false);
+  const [modalError, setModalError] = useState('');
 
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState('All');
 
-  // Confirmation Modals State
+  // Confirmation & Preview Modals State
   const [jobToClose, setJobToClose] = useState(null);
   const [closeInput, setCloseInput] = useState('');
 
@@ -33,6 +46,7 @@ export default function HRJobs() {
   const [deleteInput, setDeleteInput] = useState('');
 
   const [jobToReopen, setJobToReopen] = useState(null);
+  const [draftToPreview, setDraftToPreview] = useState(null);
 
   const fetchJobs = useCallback(async () => {
     setLoading(true);
@@ -44,16 +58,19 @@ export default function HRJobs() {
           id: j.id,
           title: j.title,
           department: j.department || 'Engineering',
-          location: j.location || 'Remote',
+          location: j.location || '',
           workplaceType: j.workplace_type || 'Remote',
           jobType: j.employment_type || 'Full-Time',
           employmentType: j.employment_type || 'Full-time',
-          experienceLevel: j.experience_level || 'Mid Level',
+          experienceLevel: normalizeExperienceLevel(j.experience_level),
           status: j.status || 'Active',
+          description: j.description || '',
           applicantsCount: j.applicants_count || 0,
           postedDate: j.created_at ? j.created_at.split('T')[0] : 'Recent',
-          skillsRequired: j.skills_required ? j.skills_required.split(', ') : [],
-          salaryRange: formatSalaryRange(j.salary_min, j.salary_max),
+          updatedDate: formatShortDate(j.updated_at || j.created_at),
+          skillsRequired: j.skills_required ? j.skills_required.split(', ').filter(Boolean) : [],
+          salaryCurrency: j.salary_currency || 'INR',
+          salaryRange: formatSalaryRange(j.salary_min, j.salary_max, j.salary_currency || 'INR'),
         }));
         setJobs(formatted);
       } else {
@@ -67,15 +84,19 @@ export default function HRJobs() {
   }, []);
 
   useEffect(() => {
-    fetchJobs();
+    const timer = setTimeout(() => {
+      fetchJobs();
+    }, 0);
+    return () => clearTimeout(timer);
   }, [fetchJobs]);
 
-  // Direct toggle fallback (used when clicking status badge if closed)
   const handleToggleStatus = (job) => {
     const targetJob = typeof job === 'object' ? job : jobs.find((j) => j.id === job);
     if (!targetJob) return;
-    const isCurrentlyActive = targetJob.status === 'Active' || targetJob.status === 'active';
-    if (isCurrentlyActive) {
+    const norm = (targetJob.status || '').toLowerCase();
+    if (norm === 'draft') {
+      handlePublishDraft(targetJob);
+    } else if (norm === 'active') {
       handleOpenCloseModal(targetJob);
     } else {
       handleOpenReopenModal(targetJob);
@@ -84,6 +105,7 @@ export default function HRJobs() {
 
   // ── 1. Close Job Opening Flow ─────────────────────────────
   const handleOpenCloseModal = (job) => {
+    setModalError('');
     setJobToClose(job);
     setCloseInput('');
   };
@@ -91,11 +113,12 @@ export default function HRJobs() {
   const handleConfirmClose = async () => {
     if (!jobToClose) return;
     if (closeInput.trim().toLowerCase() !== 'close') {
-      alert('Please type "close" to confirm.');
+      setModalError('Please type "close" to confirm.');
       return;
     }
 
     setActionLoading(true);
+    setModalError('');
     try {
       await apiFetch(`/api/jobs/${jobToClose.id}/status`, {
         method: 'PATCH',
@@ -110,38 +133,45 @@ export default function HRJobs() {
       setJobToClose(null);
       setCloseInput('');
     } catch (err) {
-      alert(`Error closing job opening: ${err.message}`);
+      setModalError(err.message || 'Error closing job opening.');
     } finally {
       setActionLoading(false);
     }
   };
 
-  // ── 2. Delete Job Opening Flow ────────────────────────────
+  // ── 2. Delete Job / Draft Opening Flow ────────────────────
   const handleOpenDeleteModal = (job) => {
+    setModalError('');
     setJobToDelete(job);
     setDeleteInput('');
   };
 
   const handleConfirmDelete = async () => {
     if (!jobToDelete) return;
-    if (deleteInput.trim().toLowerCase() !== 'delete') {
-      alert('Please type "delete" to confirm.');
+    const isDraft = (jobToDelete.status || '').toLowerCase() === 'draft';
+    if (!isDraft && deleteInput.trim().toLowerCase() !== 'delete') {
+      setModalError('Please type "delete" to confirm.');
       return;
     }
 
     setActionLoading(true);
+    setModalError('');
     try {
       await apiFetch(`/api/jobs/${jobToDelete.id}`, {
         method: 'DELETE',
       });
 
       setJobs((prev) => prev.filter((j) => j.id !== jobToDelete.id));
-      setActionSuccess(`Job opening "${jobToDelete.title}" was permanently deleted.`);
+      setActionSuccess(
+        isDraft
+          ? `Draft job "${jobToDelete.title}" has been deleted.`
+          : `Job opening "${jobToDelete.title}" was permanently deleted.`
+      );
       setTimeout(() => setActionSuccess(''), 4500);
       setJobToDelete(null);
       setDeleteInput('');
     } catch (err) {
-      alert(`Error deleting job opening: ${err.message}`);
+      setModalError(err.message || 'Error deleting job opening.');
     } finally {
       setActionLoading(false);
     }
@@ -149,12 +179,14 @@ export default function HRJobs() {
 
   // ── 3. Reopen Job Opening Flow ────────────────────────────
   const handleOpenReopenModal = (job) => {
+    setModalError('');
     setJobToReopen(job);
   };
 
   const handleConfirmReopen = async () => {
     if (!jobToReopen) return;
     setActionLoading(true);
+    setModalError('');
     try {
       await apiFetch(`/api/jobs/${jobToReopen.id}/status`, {
         method: 'PATCH',
@@ -168,7 +200,44 @@ export default function HRJobs() {
       setTimeout(() => setActionSuccess(''), 4500);
       setJobToReopen(null);
     } catch (err) {
-      alert(`Error reopening job opening: ${err.message}`);
+      setModalError(err.message || 'Error reopening job opening.');
+    } finally {
+      setActionLoading(false);
+    }
+  };
+
+  // ── 4. Publish Draft Flow ─────────────────────────────────
+  const handlePublishDraft = async (job) => {
+    if (!job) return;
+    setActionLoading(true);
+    setModalError('');
+    setError('');
+    try {
+      const res = await apiFetch(`/api/jobs/${job.id}/publish`, {
+        method: 'POST',
+      });
+      const updated = res?.data;
+      setJobs((prev) =>
+        prev.map((j) =>
+          j.id === job.id
+            ? {
+                ...j,
+                status: 'Active',
+                location: updated?.location || j.location || 'Remote',
+                updatedDate: formatShortDate(updated?.updated_at || new Date().toISOString()),
+              }
+            : j
+        )
+      );
+      setDraftToPreview(null);
+      setActionSuccess(`Draft "${job.title}" is now live and Active for candidates.`);
+      setTimeout(() => setActionSuccess(''), 4500);
+    } catch (err) {
+      if (draftToPreview) {
+        setModalError(err.message || 'Complete required fields before publishing.');
+      } else {
+        setError(err.message || 'Unable to publish draft. Edit the draft to complete required fields.');
+      }
     } finally {
       setActionLoading(false);
     }
@@ -188,21 +257,22 @@ export default function HRJobs() {
     return true;
   });
 
-  const activeJobsCount = jobs.filter((j) => j.status === 'Active' || j.status === 'active').length;
+  const draftJobsCount = jobs.filter((j) => j.status.toLowerCase() === 'draft').length;
+  const activeJobsCount = jobs.filter((j) => j.status.toLowerCase() === 'active').length;
   const totalApplicants = jobs.reduce((sum, j) => sum + (j.applicantsCount || 0), 0);
 
   return (
     <div className="space-y-6">
       <Header
         title="Job Postings & Requisitions"
-        subtitle="Manage open positions, review applicant volumes, and trigger AI candidate matching"
+        subtitle="Manage drafts, active open positions, review applicant volumes, and trigger AI candidate matching"
         onMenuToggle={onMenuToggle}
         showSearch={false}
       />
 
       {/* Action Notification Banner */}
       {actionSuccess && (
-        <div className="flex items-center gap-2.5 p-3.5 bg-emerald-50 border border-emerald-200 rounded-2xl text-emerald-800 text-xs font-semibold animate-fadeIn">
+        <div role="status" className="flex items-center gap-2.5 p-3.5 bg-emerald-50 border border-emerald-200 rounded-2xl text-emerald-800 text-xs font-semibold">
           <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" />
           <span>{actionSuccess}</span>
         </div>
@@ -221,22 +291,22 @@ export default function HRJobs() {
         </Card>
 
         <Card className="flex items-center gap-4">
+          <div className="w-12 h-12 rounded-2xl bg-amber-50 text-amber-600 flex items-center justify-center font-bold">
+            <FileEdit className="h-6 w-6" />
+          </div>
+          <div>
+            <p className="text-xs font-semibold text-slate-500">Saved Drafts</p>
+            <p className="text-2xl font-extrabold text-slate-900 font-mono">{draftJobsCount}</p>
+          </div>
+        </Card>
+
+        <Card className="flex items-center gap-4">
           <div className="w-12 h-12 rounded-2xl bg-teal-50 text-teal-600 flex items-center justify-center font-bold">
             <Users className="h-6 w-6" />
           </div>
           <div>
             <p className="text-xs font-semibold text-slate-500">Total Applicants Screened</p>
             <p className="text-2xl font-extrabold text-slate-900 font-mono">{totalApplicants}</p>
-          </div>
-        </Card>
-
-        <Card className="flex items-center gap-4">
-          <div className="w-12 h-12 rounded-2xl bg-purple-50 text-purple-600 flex items-center justify-center font-bold">
-            <BrainCircuit className="h-6 w-6" />
-          </div>
-          <div>
-            <p className="text-xs font-semibold text-slate-500">AI Match Engine</p>
-            <p className="text-2xl font-extrabold text-emerald-600 font-mono">98.4%</p>
           </div>
         </Card>
       </div>
@@ -252,11 +322,14 @@ export default function HRJobs() {
           />
         </div>
 
-        <div className="flex items-center gap-2 w-full sm:w-auto">
-          <div className="flex bg-slate-100 p-1 rounded-xl border border-slate-200">
-            {['All', 'Active', 'Closed'].map((st) => (
+        <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+          <div role="tablist" aria-label="Filter jobs by status" className="flex bg-slate-100 p-1 rounded-xl border border-slate-200">
+            {['All', 'Draft', 'Active', 'Closed'].map((st) => (
               <button
                 key={st}
+                type="button"
+                role="tab"
+                aria-selected={statusFilter === st}
                 onClick={() => setStatusFilter(st)}
                 className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-all ${
                   statusFilter === st ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-500 hover:text-slate-900'
@@ -285,12 +358,12 @@ export default function HRJobs() {
 
       {/* Error State */}
       {!loading && error && (
-        <div className="p-6 bg-red-50 border border-red-200 rounded-2xl text-center space-y-3">
+        <div role="alert" className="p-6 bg-red-50 border border-red-200 rounded-2xl text-center space-y-3">
           <AlertCircle className="h-8 w-8 text-red-500 mx-auto" />
-          <h3 className="font-bold text-red-900 text-sm">Failed to Load Job Requisitions</h3>
+          <h3 className="font-bold text-red-900 text-sm">Action Required on Job Requisition</h3>
           <p className="text-xs text-red-700 max-w-md mx-auto">{error}</p>
           <Button size="sm" variant="outline" icon={RefreshCw} onClick={fetchJobs}>
-            Try Again
+            Reload Jobs
           </Button>
         </div>
       )}
@@ -301,7 +374,7 @@ export default function HRJobs() {
           <EmptyState
             icon={Briefcase}
             title="No job openings posted yet"
-            description="Create your first job requisition to publish it for candidates and enable automated AI candidate screening."
+            description="Create a job requisition or save a draft before publishing it for candidates."
             action={
               <Link to="/hr/jobs/create">
                 <Button variant="primary" icon={PlusCircle}>
@@ -317,6 +390,11 @@ export default function HRJobs() {
             onReopenJob={handleOpenReopenModal}
             onDelete={handleOpenDeleteModal}
             onToggleStatus={handleToggleStatus}
+            onPreviewDraft={(job) => {
+              setModalError('');
+              setDraftToPreview(job);
+            }}
+            onPublishDraft={handlePublishDraft}
           />
         )
       )}
@@ -328,10 +406,12 @@ export default function HRJobs() {
           onClose={() => {
             setJobToClose(null);
             setCloseInput('');
+            setModalError('');
           }}
           title="Close Job Opening"
-          subtitle={jobToClose.title}
+          description={jobToClose.title}
           size="md"
+          loading={actionLoading}
         >
           <div className="space-y-4">
             <div className="p-4 bg-amber-50 border border-amber-200 rounded-2xl flex items-start gap-3">
@@ -354,9 +434,14 @@ export default function HRJobs() {
                 onChange={(e) => setCloseInput(e.target.value)}
                 placeholder='Type "close" to confirm'
                 className="w-full px-3.5 py-2.5 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-amber-500 font-mono"
-                autoFocus
               />
             </div>
+
+            {modalError && (
+              <div role="alert" className="p-3 bg-red-50 border border-red-200 rounded-xl text-xs font-medium text-red-800">
+                {modalError}
+              </div>
+            )}
 
             <div className="flex justify-end gap-2.5 pt-2">
               <Button
@@ -382,94 +467,128 @@ export default function HRJobs() {
         </Modal>
       )}
 
-      {/* ── MODAL 2: Confirm Delete Job Opening (requires typing 'delete') ── */}
-      {jobToDelete && (
-        <Modal
+      {/* ── MODAL 2: Delete Job / Draft Confirmation ── */}
+      {jobToDelete && (jobToDelete.status || '').toLowerCase() === 'draft' ? (
+        <ConfirmDialog
           isOpen={!!jobToDelete}
           onClose={() => {
             setJobToDelete(null);
-            setDeleteInput('');
+            setModalError('');
           }}
-          title="Permanently Delete Job Opening"
-          subtitle={jobToDelete.title}
-          size="md"
-        >
-          <div className="space-y-4">
-            <div className="p-4 bg-red-50 border border-red-200 rounded-2xl flex items-start gap-3">
-              <AlertCircle className="w-5 h-5 text-red-600 shrink-0 mt-0.5" />
-              <div className="text-xs text-red-900 space-y-1">
-                <p className="font-bold text-sm">Permanent Deletion Warning</p>
-                <p className="text-red-800 leading-relaxed">
-                  This action <strong className="font-semibold text-red-950">CANNOT be undone</strong>. The job requisition <strong className="font-semibold text-red-950">"{jobToDelete.title}"</strong> and all its associated pipeline records will be permanently removed from the database.
-                </p>
+          onConfirm={handleConfirmDelete}
+          title="Delete Draft Job Opening?"
+          description={jobToDelete.title}
+          consequences={[
+            `This draft ("${jobToDelete.title}") has not been published to candidates.`,
+            'Deleting it permanently removes this draft requisition.',
+          ]}
+          confirmLabel="Delete Draft"
+          variant="danger"
+          loading={actionLoading}
+          error={modalError}
+        />
+      ) : (
+        jobToDelete && (
+          <Modal
+            isOpen={!!jobToDelete}
+            onClose={() => {
+              setJobToDelete(null);
+              setDeleteInput('');
+              setModalError('');
+            }}
+            title="Permanently Delete Job Opening"
+            description={jobToDelete.title}
+            size="md"
+            loading={actionLoading}
+          >
+            <div className="space-y-4">
+              <div className="p-4 bg-red-50 border border-red-200 rounded-2xl flex items-start gap-3">
+                <AlertCircle className="w-5 h-5 text-red-600 shrink-0 mt-0.5" />
+                <div className="text-xs text-red-900 space-y-1">
+                  <p className="font-bold text-sm">Permanent Deletion Warning</p>
+                  <p className="text-red-800 leading-relaxed">
+                    This action <strong className="font-semibold text-red-950">CANNOT be undone</strong>. The job requisition <strong className="font-semibold text-red-950">"{jobToDelete.title}"</strong> and all its associated pipeline records will be permanently removed from the database.
+                  </p>
+                </div>
+              </div>
+
+              <div className="space-y-2">
+                <label className="block text-xs font-semibold text-slate-700">
+                  To confirm permanent deletion, please type <span className="font-mono font-bold text-red-600 bg-red-50 px-1.5 py-0.5 rounded border border-red-200">delete</span> in the box below:
+                </label>
+                <input
+                  type="text"
+                  value={deleteInput}
+                  onChange={(e) => setDeleteInput(e.target.value)}
+                  placeholder='Type "delete" to confirm'
+                  className="w-full px-3.5 py-2.5 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-red-500 font-mono"
+                />
+              </div>
+
+              {modalError && (
+                <div role="alert" className="p-3 bg-red-50 border border-red-200 rounded-xl text-xs font-medium text-red-800">
+                  {modalError}
+                </div>
+              )}
+
+              <div className="flex justify-end gap-2.5 pt-2">
+                <Button
+                  type="button"
+                  variant="secondary"
+                  onClick={() => {
+                    setJobToDelete(null);
+                    setDeleteInput('');
+                  }}
+                >
+                  Cancel
+                </Button>
+                <Button
+                  type="button"
+                  variant="danger"
+                  disabled={deleteInput.trim().toLowerCase() !== 'delete' || actionLoading}
+                  onClick={handleConfirmDelete}
+                  className="bg-red-600 hover:bg-red-700 text-white disabled:opacity-50"
+                >
+                  {actionLoading ? 'Deleting Job…' : 'Confirm & Permanently Delete'}
+                </Button>
               </div>
             </div>
-
-            <div className="space-y-2">
-              <label className="block text-xs font-semibold text-slate-700">
-                To confirm permanent deletion, please type <span className="font-mono font-bold text-red-600 bg-red-50 px-1.5 py-0.5 rounded border border-red-200">delete</span> in the box below:
-              </label>
-              <input
-                type="text"
-                value={deleteInput}
-                onChange={(e) => setDeleteInput(e.target.value)}
-                placeholder='Type "delete" to confirm'
-                className="w-full px-3.5 py-2.5 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-red-500 font-mono"
-                autoFocus
-              />
-            </div>
-
-            <div className="flex justify-end gap-2.5 pt-2">
-              <Button
-                type="button"
-                variant="secondary"
-                onClick={() => {
-                  setJobToDelete(null);
-                  setDeleteInput('');
-                }}
-              >
-                Cancel
-              </Button>
-              <Button
-                type="button"
-                variant="danger"
-                disabled={deleteInput.trim().toLowerCase() !== 'delete' || actionLoading}
-                onClick={handleConfirmDelete}
-                className="bg-red-600 hover:bg-red-700 text-white disabled:opacity-50"
-              >
-                {actionLoading ? 'Deleting Job…' : 'Confirm & Permanently Delete'}
-              </Button>
-            </div>
-          </div>
-        </Modal>
+          </Modal>
+        )
       )}
 
       {/* ── MODAL 3: Reopen Job Opening ── */}
       {jobToReopen && (
         <Modal
           isOpen={!!jobToReopen}
-          onClose={() => setJobToReopen(null)}
+          onClose={() => {
+            setJobToReopen(null);
+            setModalError('');
+          }}
           title="Reopen Job Opening"
-          subtitle={jobToReopen.title}
+          description={jobToReopen.title}
           size="md"
+          loading={actionLoading}
         >
           <div className="space-y-4">
             <div className="p-4 bg-emerald-50 border border-emerald-200 rounded-2xl flex items-start gap-3">
               <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0 mt-0.5" />
               <div className="text-xs text-emerald-900 space-y-1">
-                <p className="font-bold text-sm">Reopen this job posting?</p>
+                <p className="font-bold text-sm">Make this opening Active again?</p>
                 <p className="text-emerald-800 leading-relaxed">
-                  Reopening will change the job status back to <strong className="font-semibold text-emerald-950">Active</strong>, making it visible to candidates and allowing new applications to be submitted.
+                  Reopening <strong className="font-semibold text-emerald-950">"{jobToReopen.title}"</strong> will restore it to Active status and allow candidates to view and apply for the position again.
                 </p>
               </div>
             </div>
 
+            {modalError && (
+              <div role="alert" className="p-3 bg-red-50 border border-red-200 rounded-xl text-xs font-medium text-red-800">
+                {modalError}
+              </div>
+            )}
+
             <div className="flex justify-end gap-2.5 pt-2">
-              <Button
-                type="button"
-                variant="secondary"
-                onClick={() => setJobToReopen(null)}
-              >
+              <Button type="button" variant="secondary" onClick={() => setJobToReopen(null)}>
                 Cancel
               </Button>
               <Button
@@ -477,10 +596,99 @@ export default function HRJobs() {
                 variant="primary"
                 disabled={actionLoading}
                 onClick={handleConfirmReopen}
+                className="bg-emerald-600 hover:bg-emerald-700 text-white"
               >
-                {actionLoading ? 'Reopening…' : 'Confirm & Reopen Position'}
+                {actionLoading ? 'Reopening…' : 'Confirm & Reopen Opening'}
               </Button>
             </div>
+          </div>
+        </Modal>
+      )}
+
+      {/* ── MODAL 4: Draft Preview & Publish ── */}
+      {draftToPreview && (
+        <Modal
+          isOpen={!!draftToPreview}
+          onClose={() => {
+            if (!actionLoading) {
+              setDraftToPreview(null);
+              setModalError('');
+            }
+          }}
+          title={draftToPreview.title}
+          description="Unpublished Draft Preview • Candidates cannot see or apply to this draft until published"
+          size="lg"
+          loading={actionLoading}
+          footer={
+            <>
+              <Button type="button" variant="secondary" size="sm" onClick={() => setDraftToPreview(null)} disabled={actionLoading}>
+                Close
+              </Button>
+              <Link to={`/hr/jobs/edit/${draftToPreview.id}`}>
+                <Button type="button" variant="outline" size="sm" icon={FileEdit} disabled={actionLoading}>
+                  Edit Draft
+                </Button>
+              </Link>
+              <Button
+                type="button"
+                variant="primary"
+                size="sm"
+                icon={Sparkles}
+                loading={actionLoading}
+                disabled={actionLoading}
+                onClick={() => handlePublishDraft(draftToPreview)}
+              >
+                Publish Job
+              </Button>
+            </>
+          }
+        >
+          <div className="space-y-4 text-xs">
+            <div className="flex flex-wrap items-center gap-2">
+              <Badge variant="warning" size="sm">Draft</Badge>
+              <Badge variant="primary" size="sm">{draftToPreview.department}</Badge>
+              <Badge variant="default" size="sm">{draftToPreview.workplaceType}</Badge>
+              <Badge variant="default" size="sm">{draftToPreview.jobType}</Badge>
+              <Badge variant="teal" size="sm">{draftToPreview.salaryRange}</Badge>
+              <span className="inline-flex items-center gap-1 text-[11px] text-slate-400 ml-auto">
+                <Clock className="h-3 w-3" />
+                Last updated {draftToPreview.updatedDate}
+              </span>
+            </div>
+
+            <div className="p-3 bg-slate-50 rounded-xl border border-slate-200">
+              <span className="font-semibold text-slate-800 block mb-0.5">Location &amp; Experience</span>
+              <span className="text-slate-600">
+                {draftToPreview.location || 'Location not set yet'} · {draftToPreview.experienceLevel}
+              </span>
+            </div>
+
+            {draftToPreview.skillsRequired?.length > 0 && (
+              <div>
+                <p className="font-bold text-slate-900 mb-1.5">Target Skills</p>
+                <div className="flex flex-wrap gap-1.5">
+                  {draftToPreview.skillsRequired.map((sk) => (
+                    <span key={sk} className="px-2.5 py-1 rounded-lg bg-primary-50 text-primary-700 font-semibold border border-primary-100">
+                      {sk}
+                    </span>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            <div>
+              <p className="font-bold text-slate-900 mb-1.5">Job Description</p>
+              <p className="p-3.5 bg-slate-50 rounded-xl border border-slate-200 text-slate-700 whitespace-pre-wrap leading-relaxed">
+                {draftToPreview.description || 'No description provided yet. Edit draft to add at least 10 characters before publishing.'}
+              </p>
+            </div>
+
+            {modalError && (
+              <div role="alert" className="p-3 bg-red-50 border border-red-200 rounded-xl text-xs font-medium text-red-800 flex items-center gap-2">
+                <AlertCircle className="h-4 w-4 text-red-600 shrink-0" />
+                <span>{modalError}</span>
+              </div>
+            )}
           </div>
         </Modal>
       )}

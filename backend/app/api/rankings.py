@@ -18,9 +18,9 @@ from app.db.models.user import User
 from app.schemas.screening import RecruiterOverrideRequest
 from app.services.audit.audit_service import record_audit_log
 from app.services.notifications.notification_service import (
-    broadcast_notification,
     create_notification,
-    notif_to_dict,
+    flush_notification_outbox,
+    notify_org_recruiters,
 )
 
 router = APIRouter(prefix="/rankings", tags=["Candidate Rankings & Leaderboard"])
@@ -59,12 +59,12 @@ def get_job_rankings(
         skill_score = (
             a.skill_match_score
             if a.skill_match_score is not None
-            else (screening.skills_score if screening and screening.skills_score is not None else (a.ai_score if a.ai_score is not None else 70.0))
+            else (screening.skills_score if screening and screening.skills_score is not None else a.ai_score)
         )
         resume_score = (
             a.resume_score
             if a.resume_score is not None
-            else (screening.semantic_score if screening and screening.semantic_score is not None else (a.ai_score if a.ai_score is not None else 70.0))
+            else (screening.semantic_score if screening and screening.semantic_score is not None else a.ai_score)
         )
         interview_score = a.interview_score
         if interview_score is None and a.interviews:
@@ -75,21 +75,32 @@ def get_job_rankings(
         has_interview = interview_score is not None
         candidate_stage = "post_interview" if has_interview else "pre_interview"
 
-        # Pre-interview: normalized (40% skill + 30% resume) / 0.70
-        # Post-interview: (40% skill + 30% resume + 30% interview)
-        if has_interview:
-            raw_score = 0.40 * skill_score + 0.30 * resume_score + 0.30 * interview_score
-        else:
-            raw_score = (0.40 * skill_score + 0.30 * resume_score) / 0.70
+        has_screening_scores = skill_score is not None or resume_score is not None or (
+            screening is not None and screening.recruiter_override and screening.recruiter_override_score is not None
+        )
 
-        # Check for recruiter override
         if screening and screening.recruiter_override and screening.recruiter_override_score is not None:
             raw_score = float(screening.recruiter_override_score)
+        elif has_interview and skill_score is not None and resume_score is not None:
+            raw_score = 0.40 * skill_score + 0.30 * resume_score + 0.30 * interview_score
+        elif has_interview:
+            raw_score = float(interview_score)
+        elif skill_score is not None and resume_score is not None:
+            raw_score = (0.40 * skill_score + 0.30 * resume_score) / 0.70
+        elif skill_score is not None:
+            raw_score = float(skill_score)
+        elif resume_score is not None:
+            raw_score = float(resume_score)
+        else:
+            raw_score = None
 
-        calculated_score = round(raw_score, 1)
+        calculated_score = round(raw_score, 1) if raw_score is not None else None
 
-        # AI Recommendation badge
-        if calculated_score >= 85:
+        # AI Recommendation badge (never fabricate scores when unscored)
+        if not has_screening_scores or calculated_score is None:
+            rec_text = "Pending Screening"
+            badge = "default"
+        elif calculated_score >= 85:
             rec_text = "Strongly Recommended for Hire" if has_interview else "Top Candidate — Priority Shortlist"
             badge = "success"
         elif calculated_score >= 70:
@@ -207,7 +218,7 @@ def get_job_rankings(
             "raw_score": raw_score,
             "calculatedScore": calculated_score,
             "calculated_score": calculated_score,
-            "displayScore": f"{calculated_score:.1f}%",
+            "displayScore": f"{calculated_score:.1f}%" if calculated_score is not None else "Pending",
             "rankingStage": candidate_stage,
             "ranking_stage": candidate_stage,
             "aiRecommendation": rec_text,
@@ -513,22 +524,39 @@ def set_ranking_decision(
         "under_review": "Application Under Review",
         "interview_scheduled": "Interview Scheduled",
     }
+    cand_category = "shortlist_rejection" if decision in {"shortlisted", "rejected", "hired"} else "application_status"
+    outbox: list[dict] = []
     try:
         app.status = decision
         if notes:
             app.notes = f"{app.notes or ''}\n[Recruiter Decision]: {notes}".strip()
 
         # Stage candidate notification in transaction
-        cand_notif = create_notification(
+        create_notification(
             db=db,
             user_id=app.candidate_id,
             title=title_map.get(decision, "Application Status Updated"),
             message=f"Your application status for {app.job.title} at {app.job.organization.name if app.job.organization else 'our team'} was updated to '{decision.replace('_', ' ').title()}'.",
-            notif_type="application_status",
+            notif_type="shortlist" if decision == "shortlisted" else "application_status",
+            category=cand_category,
             link="/candidate/applications",
             broadcast=False,
+            outbox=outbox,
         )
-        notif_payload = notif_to_dict(cand_notif)
+
+        if membership and membership.organization_id:
+            cand_name = app.candidate.full_name if app.candidate else "Candidate"
+            notify_org_recruiters(
+                db=db,
+                org_id=membership.organization_id,
+                title=f"HR Decision Recorded: {cand_name}",
+                message=f"{user.full_name} set {cand_name} ({app.job.title}) to '{decision.replace('_', ' ').title()}'.",
+                notif_type="shortlist_update",
+                category="shortlist_updates",
+                link=f"/hr/candidates/{app.id}",
+                outbox=outbox,
+                actor_user_id=user.id,
+            )
 
         record_audit_log(
             db=db,
@@ -547,7 +575,7 @@ def set_ranking_decision(
         db.rollback()
         raise
 
-    broadcast_notification(notif_payload)
+    flush_notification_outbox(outbox)
     return {
         "success": True,
         "message": f"Candidate status successfully set to {decision}.",

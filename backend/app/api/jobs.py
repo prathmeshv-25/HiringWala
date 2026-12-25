@@ -8,6 +8,7 @@ from app.core.config import get_settings
 from app.core.database import get_db
 from app.services.cache_service import cache_service
 from app.core.security import (
+    ORG_ROLE_PERMISSIONS,
     authenticate_access_token,
     get_current_recruiter_membership,
     get_current_user,
@@ -17,8 +18,12 @@ from app.core.security import (
 from app.db.models.job import Job
 from app.db.models.organization import OrganizationMembership
 from app.db.models.user import User
-from app.schemas.job import JobCreateRequest, JobResponse, JobUpdateRequest
+from app.schemas.job import JobCreateRequest, JobResponse, JobUpdateRequest, normalize_job_status
 from app.services.audit.audit_service import record_audit_log
+from app.services.notifications.notification_service import (
+    flush_notification_outbox,
+    notify_matching_candidates_for_published_job,
+)
 
 logger = logging.getLogger("hiringwala.jobs")
 router = APIRouter(prefix="/jobs", tags=["Jobs"])
@@ -54,7 +59,24 @@ def job_to_dict(job: Job) -> dict:
         "applicants_count": len(job.applications) if job.applications else 0,
         "applicantsCount": len(job.applications) if job.applications else 0,
         "created_at": job.created_at.isoformat() if job.created_at else "",
+        "updated_at": job.updated_at.isoformat() if job.updated_at else (job.created_at.isoformat() if job.created_at else ""),
     }
+
+
+def _validate_job_ready_to_publish(title: str | None, description: str | None, location: str | None) -> None:
+    """Enforces minimum completeness before transitioning or saving a job as Active."""
+    missing: list[str] = []
+    if len((title or "").strip()) < 2:
+        missing.append("title (minimum 2 characters)")
+    if len((description or "").strip()) < 10:
+        missing.append("description (minimum 10 characters)")
+    if not (location or "").strip():
+        missing.append("location")
+    if missing:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Complete required fields before publishing job: {', '.join(missing)}.",
+        )
 
 
 @router.get("", response_model=dict)
@@ -106,18 +128,27 @@ async def list_jobs(
 async def get_my_organization_jobs(
     current_recruiter: Annotated[tuple[User, OrganizationMembership], Depends(get_current_recruiter_membership)],
     db: Annotated[Session, Depends(get_db)],
+    status_filter: str | None = Query(default=None, alias="status"),
 ):
     user, membership = current_recruiter
-    cache_key = cache_service.make_key("jobs", "list", "org", str(membership.organization_id))
+    norm_status = (status_filter or "").strip().lower()
+    use_filter = norm_status and norm_status != "all"
+    cache_key = (
+        cache_service.make_key("jobs", "list", "org", str(membership.organization_id), norm_status)
+        if use_filter
+        else cache_service.make_key("jobs", "list", "org", str(membership.organization_id))
+    )
     cached = await cache_service.get(cache_key)
     if cached is not None:
         return cached
-    jobs = (
-        db.query(Job)
-        .filter(Job.organization_id == membership.organization_id)
-        .order_by(Job.created_at.desc())
-        .all()
-    )
+    query = db.query(Job).filter(Job.organization_id == membership.organization_id)
+    if use_filter:
+        try:
+            exact_status = normalize_job_status(norm_status)
+            query = query.filter(Job.status == exact_status)
+        except ValueError as err:
+            raise HTTPException(status_code=400, detail=str(err)) from err
+    jobs = query.order_by(Job.created_at.desc()).all()
     result = {"success": True, "data": [job_to_dict(j) for j in jobs]}
     await cache_service.set(cache_key, result, ttl=settings.redis_cache_ttl_jobs)
     return result
@@ -178,41 +209,48 @@ async def create_job(
     db: Annotated[Session, Depends(get_db)],
 ):
     user, membership = current_recruiter
+    target_status = req.status or "Active"
+    if target_status == "Active":
+        _validate_job_ready_to_publish(req.title, req.description, req.location or "Remote")
 
+    outbox: list[dict] = []
     try:
         job = Job(
             organization_id=membership.organization_id,
             created_by_user_id=user.id,
-            title=req.title,
+            title=req.title.strip(),
             department=req.department,
-            location=req.location or "Remote",
+            location=(req.location.strip() if req.location and req.location.strip() else ("Remote" if target_status != "Draft" else None)),
             workplace_type=req.workplaceType or "Remote",
             employment_type=req.employmentType or "Full-time",
             experience_level=req.experienceLevel or "Mid",
             minimum_experience_years=req.experienceMin,
             education_requirement=req.educationRequirement,
             required_work_authorization=req.requiredWorkAuthorization,
-            raw_description=req.description,
+            raw_description=req.description or "",
             responsibilities=req.responsibilities,
             qualifications=req.qualifications,
             required_skills=req.skillsRequired,
             preferred_skills=req.preferredSkills,
             salary_min=req.salaryMin,
             salary_max=req.salaryMax,
-            salary_currency=req.salaryCurrency or "USD",
-            status=req.status or "Active",
+            salary_currency=req.salaryCurrency or "INR",
+            status=target_status,
         )
         db.add(job)
         db.flush()
 
+        if target_status == "Active":
+            notify_matching_candidates_for_published_job(db, job=job, outbox=outbox)
+
         record_audit_log(
             db=db,
-            action="job_created",
+            action="job_draft_created" if target_status == "Draft" else "job_created",
             entity_type="job",
             entity_id=job.id,
             user_id=user.id,
             organization_id=membership.organization_id,
-            details={"title": job.title},
+            details={"title": job.title, "status": job.status},
             request=request,
         )
 
@@ -222,7 +260,9 @@ async def create_job(
         db.rollback()
         raise
     await cache_service.invalidate_job_caches(org_id=membership.organization_id)
-    return {"success": True, "data": job_to_dict(job), "message": "Job created successfully."}
+    flush_notification_outbox(outbox)
+    msg = "Job draft saved successfully." if job.status == "Draft" else "Job created successfully."
+    return {"success": True, "data": job_to_dict(job), "message": msg}
 
 
 @router.put("/{job_id}", response_model=dict)
@@ -248,16 +288,30 @@ async def update_job(
     if job.organization_id != membership.organization_id and user.role != "admin":
         raise HTTPException(status_code=403, detail="You do not have authorization to edit this job.")
 
+    old_status = job.status
+    target_status = req.status if req.status is not None else job.status
+    candidate_title = req.title.strip() if req.title is not None else job.title
+    candidate_desc = req.description if req.description is not None else job.raw_description
+    candidate_loc = req.location if req.location is not None else job.location
+    if target_status == "Active":
+        _validate_job_ready_to_publish(candidate_title, candidate_desc, candidate_loc or ("Remote" if old_status != "Draft" else ""))
+
+    outbox: list[dict] = []
     try:
-        if req.title is not None: job.title = req.title
+        if req.title is not None:
+            if len(req.title.strip()) < 2:
+                raise HTTPException(status_code=400, detail="Job title must be at least 2 characters.")
+            job.title = req.title.strip()
         if req.department is not None: job.department = req.department
-        if req.location is not None: job.location = req.location
+        if req.location is not None: job.location = req.location.strip() or None
         if req.workplaceType is not None: job.workplace_type = req.workplaceType
         if req.employmentType is not None: job.employment_type = req.employmentType
         if req.experienceLevel is not None: job.experience_level = req.experienceLevel
         if req.experienceMin is not None: job.minimum_experience_years = req.experienceMin
         if req.educationRequirement is not None: job.education_requirement = req.educationRequirement
         if req.description is not None: job.raw_description = req.description
+        if req.responsibilities is not None: job.responsibilities = req.responsibilities
+        if req.qualifications is not None: job.qualifications = req.qualifications
         if req.skillsRequired is not None: job.required_skills = req.skillsRequired
         if req.preferredSkills is not None: job.preferred_skills = req.preferredSkills
         if req.salaryMin is not None: job.salary_min = req.salaryMin
@@ -265,14 +319,17 @@ async def update_job(
         if req.salaryCurrency is not None: job.salary_currency = req.salaryCurrency
         if req.status is not None: job.status = req.status
 
+        if old_status != "Active" and job.status == "Active":
+            notify_matching_candidates_for_published_job(db, job=job, outbox=outbox)
+
         record_audit_log(
             db=db,
-            action="job_updated",
+            action="job_published" if (old_status == "Draft" and job.status == "Active") else "job_updated",
             entity_type="job",
             entity_id=job.id,
             user_id=user.id,
             organization_id=membership.organization_id,
-            details={"updated_fields": list(req.model_dump(exclude_unset=True).keys())},
+            details={"updated_fields": list(req.model_dump(exclude_unset=True).keys()), "status": job.status},
             request=request,
         )
 
@@ -282,13 +339,105 @@ async def update_job(
         db.rollback()
         raise
     await cache_service.invalidate_job_caches(job_id=job.id, org_id=job.organization_id)
+    flush_notification_outbox(outbox)
     return {"success": True, "data": job_to_dict(job), "message": "Job updated successfully."}
+
+
+async def _transition_job_status(
+    *,
+    job_id: str,
+    new_status_raw: str | None,
+    current_recruiter: tuple[User, OrganizationMembership],
+    request: Request,
+    db: Session,
+) -> dict:
+    user, membership = current_recruiter
+
+    try:
+        j_uuid = uuid.UUID(job_id)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid job ID format.")
+
+    try:
+        new_status = normalize_job_status(new_status_raw, default="Active")
+    except ValueError as err:
+        raise HTTPException(status_code=400, detail=str(err)) from err
+
+    job = db.query(Job).filter(Job.id == j_uuid).first()
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found.")
+
+    if job.organization_id != membership.organization_id and user.role != "admin":
+        raise HTTPException(status_code=403, detail="Unauthorized to change status of this job.")
+
+    old_status = job.status
+    if new_status == "Active":
+        _validate_job_ready_to_publish(job.title, job.raw_description, job.location)
+
+    outbox: list[dict] = []
+    try:
+        job.status = new_status
+        if old_status != "Active" and new_status == "Active":
+            notify_matching_candidates_for_published_job(db, job=job, outbox=outbox)
+
+        record_audit_log(
+            db=db,
+            action="job_published" if (old_status == "Draft" and new_status == "Active") else "job_status_changed",
+            entity_type="job",
+            entity_id=job.id,
+            user_id=user.id,
+            organization_id=membership.organization_id,
+            details={"old_status": old_status, "new_status": new_status},
+            request=request,
+        )
+
+        db.commit()
+        db.refresh(job)
+    except Exception:
+        db.rollback()
+        raise
+    await cache_service.invalidate_job_caches(job_id=job.id, org_id=job.organization_id)
+    flush_notification_outbox(outbox)
+    return {"success": True, "data": job_to_dict(job), "message": f"Job status updated to {new_status}."}
 
 
 @router.patch("/{job_id}/status", response_model=dict)
 async def update_job_status(
     job_id: str,
     status_update: dict,
+    current_recruiter: Annotated[tuple[User, OrganizationMembership], Depends(require_org_role("owner", "admin", "recruiter"))],
+    request: Request,
+    db: Annotated[Session, Depends(get_db)],
+):
+    return await _transition_job_status(
+        job_id=job_id,
+        new_status_raw=status_update.get("status", "Active"),
+        current_recruiter=current_recruiter,
+        request=request,
+        db=db,
+    )
+
+
+@router.post("/{job_id}/publish", response_model=dict)
+async def publish_draft_job(
+    job_id: str,
+    current_recruiter: Annotated[tuple[User, OrganizationMembership], Depends(require_org_role("owner", "admin", "recruiter"))],
+    request: Request,
+    db: Annotated[Session, Depends(get_db)],
+):
+    """Publishes an existing Draft job after verifying publication requirements."""
+    return await _transition_job_status(
+        job_id=job_id,
+        new_status_raw="Active",
+        current_recruiter=current_recruiter,
+        request=request,
+        db=db,
+    )
+
+
+@router.delete("/{job_id}", response_model=dict)
+async def delete_job(
+    job_id: str,
     current_recruiter: Annotated[tuple[User, OrganizationMembership], Depends(require_org_role("owner", "admin", "recruiter"))],
     request: Request,
     db: Annotated[Session, Depends(get_db)],
@@ -305,51 +454,18 @@ async def update_job_status(
         raise HTTPException(status_code=404, detail="Job not found.")
 
     if job.organization_id != membership.organization_id and user.role != "admin":
-        raise HTTPException(status_code=403, detail="Unauthorized to change status of this job.")
-
-    new_status = status_update.get("status", "Active")
-    try:
-        job.status = new_status
-
-        record_audit_log(
-            db=db,
-            action="job_status_changed",
-            entity_type="job",
-            entity_id=job.id,
-            user_id=user.id,
-            organization_id=membership.organization_id,
-            details={"new_status": new_status},
-            request=request,
-        )
-
-        db.commit()
-    except Exception:
-        db.rollback()
-        raise
-    await cache_service.invalidate_job_caches(job_id=job.id, org_id=job.organization_id)
-    return {"success": True, "data": job_to_dict(job), "message": f"Job status updated to {new_status}."}
-
-
-@router.delete("/{job_id}", response_model=dict)
-async def delete_job(
-    job_id: str,
-    current_recruiter: Annotated[tuple[User, OrganizationMembership], Depends(require_org_role("owner", "admin"))],
-    request: Request,
-    db: Annotated[Session, Depends(get_db)],
-):
-    user, membership = current_recruiter
-
-    try:
-        j_uuid = uuid.UUID(job_id)
-    except ValueError:
-        raise HTTPException(status_code=400, detail="Invalid job ID format.")
-
-    job = db.query(Job).filter(Job.id == j_uuid).first()
-    if not job:
-        raise HTTPException(status_code=404, detail="Job not found.")
-
-    if job.organization_id != membership.organization_id and user.role != "admin":
         raise HTTPException(status_code=403, detail="Unauthorized to delete this job.")
+
+    org_role = (membership.role or "").lower()
+    if user.role != "admin":
+        if job.status == "Draft":
+            if "manage_jobs" not in ORG_ROLE_PERMISSIONS.get(org_role, set()):
+                raise HTTPException(status_code=403, detail="Insufficient permissions to delete this draft job.")
+        elif "delete_jobs" not in ORG_ROLE_PERMISSIONS.get(org_role, set()):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"Action requires organization role in ['owner', 'admin']. Your organization role is '{org_role}'.",
+            )
 
     job_org_id = job.organization_id
     try:

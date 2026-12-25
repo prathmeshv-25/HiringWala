@@ -4,6 +4,7 @@ export default function Card({
   children,
   className = '',
   padding = 'md',
+  variant = 'default', // 'default' | 'dark' | 'muted'
   hover = false,
   onClick,
   ...props
@@ -16,10 +17,20 @@ export default function Card({
     xl: 'p-8',
   };
 
+  const hasCustomBg = /(?:^|\s)(?:!)?bg-/.test(className);
+  const hasCustomBorder = /(?:^|\s)(?:!)?border-(?!0\b|t\b|r\b|b\b|l\b|x\b|y\b)/.test(className);
+
+  const variantDefaults = {
+    default: `${hasCustomBg ? '' : 'bg-white'} ${hasCustomBorder ? '' : 'border-slate-200'}`,
+    dark: `${hasCustomBg ? '' : 'bg-slate-900'} text-white ${hasCustomBorder ? '' : 'border-slate-800'}`,
+    muted: `${hasCustomBg ? '' : 'bg-slate-50'} ${hasCustomBorder ? '' : 'border-slate-200'}`,
+  };
+
   return (
     <div
       className={cn(
-        'bg-white border border-slate-200 rounded-xl shadow-card transition-all duration-200',
+        'border rounded-xl shadow-card transition-all duration-200',
+        variantDefaults[variant] || variantDefaults.default,
         hover && 'hover:shadow-card-hover hover:-translate-y-0.5 cursor-pointer',
         onClick && 'cursor-pointer',
         paddings[padding],

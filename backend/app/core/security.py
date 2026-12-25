@@ -30,6 +30,7 @@ from sqlalchemy.orm import Session
 from app.core.config import get_settings
 from app.core.redis import redis_manager
 from app.core.database import get_db
+from app.db.models.auth_security import UserSession
 from app.db.models.organization import Organization, OrganizationMembership
 from app.db.models.user import User
 
@@ -354,6 +355,73 @@ def _b64_url_decode(data: str) -> bytes:
     return base64.urlsafe_b64decode(data + padding)
 
 
+async def revoke_jti_async(jti: str | None, ttl_seconds: int | None = None) -> bool:
+    """Revokes a JWT token ID (JTI) across distributed instances."""
+    if not jti or not str(jti).strip():
+        return True
+    identifier = f"jti:{str(jti).strip()}"
+    now = time.time()
+    ttl = max(60, int(ttl_seconds or settings.refresh_token_expire_days * 86400))
+
+    _LOCAL_REVOKED_TOKENS[identifier] = now + ttl
+    _REVOKED_TOKENS.add(identifier)
+
+    try:
+        client = redis_manager.get_client()
+        if client is None and redis_manager.is_connected:
+            client = await redis_manager.connect()
+        if client is not None:
+            redis_key = f"{settings.auth_revocation_prefix}{identifier}"
+            await client.set(redis_key, "1", ex=ttl)
+            return True
+    except Exception as exc:
+        logger.warning("Failed to persist JTI revocation in Redis: %s", exc)
+        if _is_strict_revocation():
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Authentication service temporarily unavailable: Unable to persist token revocation.",
+            )
+    return True
+
+
+def parse_device_label(user_agent: str | None) -> str:
+    """Parses a compact, safe human-readable device/browser label from User-Agent."""
+    ua = (user_agent or "").strip()
+    if not ua:
+        return "Web Browser"
+    ua_l = ua.lower()
+
+    browser = "Browser"
+    if "edg/" in ua_l:
+        browser = "Microsoft Edge"
+    elif "chrome/" in ua_l and "chromium" not in ua_l:
+        browser = "Google Chrome"
+    elif "firefox/" in ua_l:
+        browser = "Mozilla Firefox"
+    elif "safari/" in ua_l and "chrome/" not in ua_l:
+        browser = "Safari"
+    elif "testclient" in ua_l or "httpx" in ua_l or "python-requests" in ua_l:
+        browser = "API Client"
+    elif "curl" in ua_l:
+        browser = "cURL Client"
+
+    platform = "Unknown Device"
+    if "iphone" in ua_l or "ipad" in ua_l:
+        platform = "iOS"
+    elif "android" in ua_l:
+        platform = "Android"
+    elif "windows" in ua_l:
+        platform = "Windows"
+    elif "mac os x" in ua_l or "macintosh" in ua_l:
+        platform = "macOS"
+    elif "linux" in ua_l:
+        platform = "Linux"
+
+    if platform == "Unknown Device":
+        return browser
+    return f"{browser} on {platform}"
+
+
 def create_access_token(
     user_id: str | uuid.UUID,
     role: str,
@@ -361,9 +429,15 @@ def create_access_token(
     organization_id: str | uuid.UUID | None = None,
     expires_delta: timedelta | None = None,
     jti: str | None = None,
+    session_id: str | uuid.UUID | None = None,
+    min_iat_us: int | None = None,
 ) -> str:
     """Creates a short-lived (60 min) signed PyJWT access token with unique JTI."""
-    now = int(time.time())
+    now_float = time.time()
+    now_us = int(now_float * 1_000_000)
+    if min_iat_us is not None and now_us <= min_iat_us:
+        now_us = min_iat_us + 1
+    now = max(int(now_float), now_us // 1_000_000)
     expire = now + int((expires_delta or timedelta(minutes=settings.access_token_expire_minutes)).total_seconds())
 
     token_id = jti or str(uuid.uuid4())
@@ -375,8 +449,11 @@ def create_access_token(
         "org_id": str(organization_id) if organization_id else None,
         "type": "access",
         "iat": now,
+        "iat_us": now_us,
         "exp": expire,
     }
+    if session_id:
+        payload["sid"] = str(session_id)
     return jwt.encode(payload, settings.secret_key, algorithm=settings.algorithm)
 
 
@@ -387,9 +464,15 @@ def create_refresh_token(
     organization_id: str | uuid.UUID | None = None,
     expires_delta: timedelta | None = None,
     jti: str | None = None,
+    session_id: str | uuid.UUID | None = None,
+    min_iat_us: int | None = None,
 ) -> str:
     """Creates a long-lived (7 days) rotatable PyJWT refresh token with unique JTI."""
-    now = int(time.time())
+    now_float = time.time()
+    now_us = int(now_float * 1_000_000)
+    if min_iat_us is not None and now_us <= min_iat_us:
+        now_us = min_iat_us + 1
+    now = max(int(now_float), now_us // 1_000_000)
     expire = now + int((expires_delta or timedelta(days=settings.refresh_token_expire_days)).total_seconds())
 
     token_id = jti or str(uuid.uuid4())
@@ -401,8 +484,11 @@ def create_refresh_token(
         "org_id": str(organization_id) if organization_id else None,
         "type": "refresh",
         "iat": now,
+        "iat_us": now_us,
         "exp": expire,
     }
+    if session_id:
+        payload["sid"] = str(session_id)
     return jwt.encode(payload, settings.secret_key, algorithm=settings.algorithm)
 
 
@@ -514,9 +600,74 @@ async def verify_token_payload_async(token: str, expected_type: str | None = "ac
     return payload
 
 
+def validate_token_session_and_floor(db: Session, user: User, payload: dict) -> UserSession | None:
+    """Validates global user token cutoff (`tokens_valid_after`) and per-session (`sid`) status."""
+    valid_after = getattr(user, "tokens_valid_after", None)
+    if valid_after is not None:
+        if valid_after.tzinfo is None:
+            valid_after = valid_after.replace(tzinfo=timezone.utc)
+        valid_after_us = int(valid_after.timestamp() * 1_000_000)
+        iat_us = payload.get("iat_us")
+        if iat_us is not None:
+            if int(iat_us) < valid_after_us:
+                raise HTTPException(
+                    status_code=status.HTTP_401_UNAUTHORIZED,
+                    detail="Session has been invalidated. Please log in again.",
+                    headers={"WWW-Authenticate": "Bearer"},
+                )
+        else:
+            iat = payload.get("iat")
+            if iat is not None and float(iat) < valid_after.timestamp():
+                raise HTTPException(
+                    status_code=status.HTTP_401_UNAUTHORIZED,
+                    detail="Session has been invalidated. Please log in again.",
+                    headers={"WWW-Authenticate": "Bearer"},
+                )
+
+    sid = payload.get("sid")
+    if not sid:
+        return None
+
+    try:
+        sid_uuid = uuid.UUID(str(sid).strip())
+    except (ValueError, TypeError):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid session identifier in token.",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    session_row = (
+        db.query(UserSession)
+        .filter(UserSession.id == sid_uuid, UserSession.user_id == user.id)
+        .populate_existing()
+        .first()
+    )
+    if not session_row or session_row.revoked_at is not None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Session has been revoked. Please log in again.",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    now_utc = datetime.now(timezone.utc)
+    if session_row.expires_at is not None:
+        exp_dt = session_row.expires_at
+        if exp_dt.tzinfo is None:
+            exp_dt = exp_dt.replace(tzinfo=timezone.utc)
+        if exp_dt < now_utc:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Session has expired. Please log in again.",
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+
+    return session_row
+
+
 async def authenticate_access_token(token: str, db: Session) -> User:
     """Shared async authentication helper enforcing access-token-only validation,
-    async Redis revocation, user lookup, and active status verification.
+    async Redis revocation, session tracking, user lookup, and active status verification.
     """
     if not token or not token.strip():
         raise HTTPException(
@@ -555,6 +706,19 @@ async def authenticate_access_token(token: str, db: Session) -> User:
             status_code=status.HTTP_403_FORBIDDEN,
             detail="User account has been deactivated",
         )
+
+    session_row = validate_token_session_and_floor(db, user, payload)
+    if session_row is not None:
+        try:
+            client = redis_manager.get_client()
+            if client is not None:
+                await client.set(
+                    f"auth:session:last_active:{session_row.id}",
+                    datetime.now(timezone.utc).isoformat(),
+                    ex=max(3600, settings.refresh_token_expire_days * 86400),
+                )
+        except Exception:
+            pass
 
     return user
 

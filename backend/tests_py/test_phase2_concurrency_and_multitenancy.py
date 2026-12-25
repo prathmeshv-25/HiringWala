@@ -15,6 +15,7 @@ Validates:
 """
 
 import concurrent.futures
+from datetime import datetime, timedelta, timezone
 import uuid
 import pytest
 from fastapi.testclient import TestClient
@@ -272,7 +273,7 @@ def test_application_status_strictly_scoped(client: TestClient):
             "applicationId": app1_id,
             "roundName": "Technical Round 1",
             "roundType": "technical",
-            "scheduledAt": "2026-11-01T10:00:00Z",
+            "scheduledAt": (datetime.now(timezone.utc) + timedelta(days=7)).isoformat(),
             "durationMinutes": 45,
         },
     )
@@ -321,7 +322,7 @@ def test_offer_ownership_and_candidate_isolation(client: TestClient):
             "applicationId": app_a_id,
             "designation": "Staff Architect",
             "offeredSalary": "$180,000",
-            "joiningDate": "2026-12-01",
+            "joiningDate": (datetime.now(timezone.utc) + timedelta(days=30)).strftime("%Y-%m-%d"),
         },
     )
     assert res_offer.status_code == 201

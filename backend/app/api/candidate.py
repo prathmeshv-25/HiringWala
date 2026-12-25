@@ -9,6 +9,7 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Request, Response, 
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
+from app.core.datetime_utils import to_utc_iso
 from app.core.rate_limit import rate_limit
 from app.core.security import get_current_user, require_role
 from app.db.models.application import Application
@@ -1364,8 +1365,8 @@ def get_candidate_dashboard(
             "round_name": iv.round_name,
             "roundType": iv.round_type,
             "round_type": iv.round_type,
-            "scheduledAt": iv.scheduled_at.isoformat() if iv.scheduled_at else "",
-            "scheduled_at": iv.scheduled_at.isoformat() if iv.scheduled_at else "",
+            "scheduledAt": to_utc_iso(iv.scheduled_at),
+            "scheduled_at": to_utc_iso(iv.scheduled_at),
             "meetingLink": iv.meeting_link,
             "meeting_link": iv.meeting_link,
             "status": iv.status,

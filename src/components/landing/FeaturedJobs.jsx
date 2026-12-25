@@ -1,12 +1,13 @@
 import { useState, useEffect } from 'react';
 import { Link } from 'react-router-dom';
 import { apiFetch } from '../../config/api';
-import { MapPin, Briefcase, IndianRupee, Sparkles, ArrowRight, Building2 } from 'lucide-react';
+import { MapPin, Briefcase, IndianRupee, DollarSign, Sparkles, ArrowRight, Building2 } from 'lucide-react';
 import Card from '../ui/Card';
 import Badge from '../ui/Badge';
 import Button from '../ui/Button';
 import CompanyLogo from '../ui/CompanyLogo';
 import { resolveJobCompanyLogoUrl } from '../../utils/companyBranding';
+import { formatSalaryRange } from '../../utils/helpers';
 
 export default function FeaturedJobs() {
   const [jobs, setJobs] = useState([]);
@@ -72,8 +73,8 @@ export default function FeaturedJobs() {
                       className="h-11 w-11"
                       alt={`${companyName} company logo`}
                     />
-                    <Badge variant={job.jobType === 'Full-Time' ? 'primary' : 'purple'}>
-                      {job.jobType}
+                    <Badge variant={job.employment_type || 'Full-Time' === 'Full-Time' ? 'primary' : 'purple'}>
+                      {job.employment_type || 'Full-Time'}
                     </Badge>
                   </div>
 
@@ -90,20 +91,30 @@ export default function FeaturedJobs() {
                 <div className="mt-4 space-y-1.5 text-xs text-slate-600">
                   <div className="flex items-center gap-1.5">
                     <MapPin className="h-3.5 w-3.5 text-slate-400" />
-                    <span>{job.location} ({job.workplaceType})</span>
+                    <span>{job.location} ({job.workplace_type || job.workplaceType || 'Hybrid'})</span>
                   </div>
                   <div className="flex items-center gap-1.5 text-emerald-700 font-semibold">
-                    {job.salaryRange && !job.salaryRange.toLowerCase().includes('competitive') ? (
-                      <>
-                        <IndianRupee className="h-3.5 w-3.5" />
-                        <span>{job.salaryRange.replace(/^₹\s*/, '')}</span>
-                      </>
-                    ) : (
-                      <>
-                        <Sparkles className="h-3.5 w-3.5 text-emerald-600" />
-                        <span>Competitive</span>
-                      </>
-                    )}
+                    {(() => {
+                      const salaryText = job.salaryRange || formatSalaryRange(job.salary_min, job.salary_max, job.salary_currency || 'INR');
+                      if (salaryText && !salaryText.toLowerCase().includes('competitive')) {
+                        return (
+                          <>
+                            {salaryText.includes('$') ? (
+                              <DollarSign className="h-3.5 w-3.5" />
+                            ) : (
+                              <IndianRupee className="h-3.5 w-3.5" />
+                            )}
+                            <span>{salaryText.replace(/^[₹$]\s*/, '')}</span>
+                          </>
+                        );
+                      }
+                      return (
+                        <>
+                          <Sparkles className="h-3.5 w-3.5 text-emerald-600" />
+                          <span>Competitive</span>
+                        </>
+                      );
+                    })()}
                   </div>
                 </div>
 
@@ -111,9 +122,11 @@ export default function FeaturedJobs() {
                 {(() => {
                   const skills = Array.isArray(job.requiredSkills)
                     ? job.requiredSkills
-                    : (typeof job.skills === 'string'
-                        ? job.skills.split(',').map(s => s.trim())
-                        : (typeof job.skillsRequired === 'string' ? job.skillsRequired.split(',').map(s => s.trim()) : []));
+                    : (typeof job.skills_required === 'string' && job.skills_required.trim()
+                        ? job.skills_required.split(',').map((s) => s.trim()).filter(Boolean)
+                        : (typeof job.skills === 'string'
+                            ? job.skills.split(',').map((s) => s.trim()).filter(Boolean)
+                            : (typeof job.skillsRequired === 'string' ? job.skillsRequired.split(',').map((s) => s.trim()).filter(Boolean) : [])));
                   return (
                     <div className="mt-4 flex flex-wrap gap-1.5">
                       {skills.slice(0, 3).map((skill) => (
@@ -134,7 +147,7 @@ export default function FeaturedJobs() {
               {/* Bottom apply CTA */}
               <div className="mt-6 pt-4 border-t border-slate-100 flex items-center justify-between">
                 <span className="text-[11px] text-slate-400 font-medium">
-                  {job.applicantsCount || 0} applicants
+                  {job.applicants_count ?? job.applicantsCount ?? 0} applicants
                 </span>
                 <Link to={`/candidate/jobs/${job.id}`}>
                   <Button size="xs" variant="primary">

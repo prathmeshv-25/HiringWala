@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import { apiFetch } from '../../config/api';
 import {
@@ -10,13 +11,25 @@ import Card from '../../components/ui/Card';
 import Badge from '../../components/ui/Badge';
 import Button from '../../components/ui/Button';
 import Modal from '../../components/ui/Modal';
+import ConfirmDialog from '../../components/ui/ConfirmDialog';
 import Input from '../../components/ui/Input';
 import Avatar from '../../components/ui/Avatar';
 import EmptyState from '../../components/ui/EmptyState';
-import { formatSalary } from '../../utils/helpers';
+import { formatDate, formatSalary } from '../../utils/helpers';
+
+function getLocalDateInputValue(offsetDays = 0) {
+  const d = new Date();
+  d.setDate(d.getDate() + offsetDays);
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
 
 export default function HROffers() {
-  const { firebaseUser, user } = useAuth();
+  const { firebaseUser } = useAuth();
+  const [searchParams] = useSearchParams();
+  const queryAppId = searchParams.get('applicationId');
 
   const [jobs, setJobs] = useState([]);
   const [candidates, setCandidates] = useState([]);
@@ -25,13 +38,17 @@ export default function HROffers() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [actionSuccess, setActionSuccess] = useState('');
+  const [releaseTarget, setReleaseTarget] = useState(null);
+  const [releasingOffer, setReleasingOffer] = useState(false);
+  const [releaseError, setReleaseError] = useState('');
 
-  // Draft Modal
+  // Issue Offer Modal
   const [showDraftModal, setShowDraftModal] = useState(false);
+  const [draftError, setDraftError] = useState('');
   const [draftAppId, setDraftAppId] = useState('');
   const [offeredSalary, setOfferedSalary] = useState('₹16 LPA');
-  const [joiningDate, setJoiningDate] = useState(new Date(Date.now() + 14 * 86400000).toISOString().slice(0, 10));
-  const [expiryDate, setExpiryDate] = useState(new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10));
+  const [joiningDate, setJoiningDate] = useState(() => getLocalDateInputValue(14));
+  const [expiryDate, setExpiryDate] = useState(() => getLocalDateInputValue(7));
   const [designation, setDesignation] = useState('Senior Software Engineer');
   const [offerText, setOfferText] = useState('');
   const [isSubmittingDraft, setIsSubmittingDraft] = useState(false);
@@ -52,12 +69,20 @@ export default function HROffers() {
 
       const loadedCands = Array.isArray(candsRes.data) ? candsRes.data : [];
       setCandidates(loadedCands);
-      if (loadedCands.length > 0 && !draftAppId) {
-        setDraftAppId(loadedCands[0].applicationId || loadedCands[0].id);
-        setDesignation(loadedCands[0].jobTitle || 'Software Engineer');
+      if (loadedCands.length > 0) {
+        const preselected = queryAppId
+          ? loadedCands.find((c) => String(c.applicationId || c.id) === String(queryAppId))
+          : null;
+        if (preselected) {
+          setDraftAppId(preselected.applicationId || preselected.id);
+          setDesignation(preselected.jobTitle || 'Software Engineer');
+        } else if (!draftAppId) {
+          setDraftAppId(loadedCands[0].applicationId || loadedCands[0].id);
+          setDesignation(loadedCands[0].jobTitle || 'Software Engineer');
+        }
       }
     } catch (_) {}
-  }, [firebaseUser, draftAppId]);
+  }, [firebaseUser, draftAppId, queryAppId]);
 
   useEffect(() => {
     fetchMetadata();
@@ -90,10 +115,36 @@ export default function HROffers() {
     loadOffers();
   }, [loadOffers]);
 
-  // ── Submit Offer Draft ──────────────────────────────────────
+  // ── Submit Offer Letter ─────────────────────────────────────
   const handleDraftSubmit = async (e) => {
     e.preventDefault();
-    if (!draftAppId || !offeredSalary || !joiningDate) return;
+    setDraftError('');
+
+    if (!draftAppId || !offeredSalary.trim() || !joiningDate || !designation.trim()) {
+      setDraftError('Please select a candidate and enter designation, compensation, and joining date.');
+      return;
+    }
+
+    const salaryTrimmed = offeredSalary.trim();
+    if (/-\s*\d/.test(salaryTrimmed)) {
+      setDraftError('Offered compensation must be a positive amount.');
+      return;
+    }
+    const salaryNums = (salaryTrimmed.match(/\d[\d,]*(?:\.\d+)?/g) || []).map((n) => parseFloat(n.replace(/,/g, '')));
+    if (salaryNums.length === 0 || Math.max(...salaryNums) <= 0) {
+      setDraftError('Please include a positive numeric compensation amount (e.g. ₹16 LPA or $120,000).');
+      return;
+    }
+
+    const todayStr = getLocalDateInputValue(0);
+    if (joiningDate < todayStr) {
+      setDraftError('Target start date cannot be in the past.');
+      return;
+    }
+    if (expiryDate && (expiryDate < todayStr || expiryDate > joiningDate)) {
+      setDraftError('Offer acceptance deadline must be today or later and on or before the joining date.');
+      return;
+    }
 
     setIsSubmittingDraft(true);
     try {
@@ -103,11 +154,11 @@ export default function HROffers() {
           method: 'POST',
           body: JSON.stringify({
             applicationId: draftAppId,
-            offeredSalary,
+            offeredSalary: offeredSalary.trim(),
             joiningDate,
-            expiryDate,
-            designation,
-            offerText: offerText || undefined,
+            expiryDate: expiryDate || undefined,
+            designation: designation.trim(),
+            offerText: offerText.trim() || undefined,
           }),
         },
         firebaseUser
@@ -115,35 +166,52 @@ export default function HROffers() {
 
       await loadOffers();
       setShowDraftModal(false);
-      setActionSuccess('Official digital offer letter drafted and sent to candidate successfully!');
+      setActionSuccess('Official digital offer letter issued and dispatched to candidate successfully!');
       setTimeout(() => setActionSuccess(''), 4000);
     } catch (err) {
-      alert(`Failed to draft offer: ${err.message}`);
+      setDraftError(err.message || 'Failed to issue offer letter. Please try again.');
     } finally {
       setIsSubmittingDraft(false);
     }
   };
 
   // ── Release Offer ───────────────────────────────────────────
-  const handleReleaseOffer = async (offerId) => {
-    if (!window.confirm('Release this official digital offer letter to the candidate now? Candidate will be notified in their portal.')) {
-      return;
-    }
+  const handleReleaseOffer = (offer) => {
+    const id = typeof offer === 'object' ? (offer.id || offer.offer_id) : offer;
+    setReleaseError('');
+    setReleaseTarget(
+      typeof offer === 'object'
+        ? {
+            id,
+            candidateName: offer.candidate_name || 'the candidate',
+            position: offer.designation || offer.job_title || 'this role',
+            salary: offer.offered_salary,
+          }
+        : { id, candidateName: 'the candidate', position: 'this role' }
+    );
+  };
 
+  const handleConfirmReleaseOffer = async () => {
+    if (!releaseTarget || releasingOffer) return;
+    setReleasingOffer(true);
+    setReleaseError('');
     try {
       await apiFetch(
-        `/api/offers/${offerId}/release`,
+        `/api/offers/${releaseTarget.id}/release`,
         {
           method: 'POST',
         },
         firebaseUser
       );
 
+      setReleaseTarget(null);
       await loadOffers();
       setActionSuccess('Offer letter released and dispatched to candidate!');
       setTimeout(() => setActionSuccess(''), 4000);
     } catch (err) {
-      alert(`Failed to release offer: ${err.message}`);
+      setReleaseError(err.message || 'Failed to release offer.');
+    } finally {
+      setReleasingOffer(false);
     }
   };
 
@@ -167,6 +235,7 @@ export default function HROffers() {
       <div className="flex flex-col sm:flex-row items-center justify-between gap-4 bg-white p-4 rounded-2xl border border-slate-200 shadow-xs">
         <div className="flex items-center gap-3 w-full sm:w-auto">
           <select
+            aria-label="Filter offers by job requisition"
             value={selectedJobId}
             onChange={(e) => setSelectedJobId(e.target.value)}
             className="px-3 py-2 text-xs bg-white border border-slate-200 rounded-xl focus:border-primary-400 focus:outline-none"
@@ -183,10 +252,13 @@ export default function HROffers() {
         <Button
           variant="primary"
           icon={Plus}
-          onClick={() => setShowDraftModal(true)}
+          onClick={() => {
+            setDraftError('');
+            setShowDraftModal(true);
+          }}
           disabled={candidates.length === 0}
         >
-          Draft New Offer Letter
+          Issue New Offer Letter
         </Button>
       </div>
 
@@ -219,12 +291,12 @@ export default function HROffers() {
             description={
               candidates.length === 0
                 ? "No candidates have applied yet. Once applicants pass interview screening, you can issue official offer letters."
-                : "No offer letters found for this filter. Click 'Draft New Offer Letter' to generate an employment offer."
+                : "No offer letters found for this filter. Click 'Issue New Offer Letter' to generate an employment offer."
             }
             action={
               candidates.length > 0 ? (
                 <Button variant="primary" icon={Plus} onClick={() => setShowDraftModal(true)}>
-                  Draft New Offer Letter
+                  Issue New Offer Letter
                 </Button>
               ) : undefined
             }
@@ -233,10 +305,24 @@ export default function HROffers() {
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             {offers.map((offer) => {
               const offerId = offer.id || offer.offer_id;
-              const isAccepted = offer.status === 'accepted' || offer.offer_status === 'accepted';
-              const isDeclined = offer.status === 'declined' || offer.status === 'rejected';
-              const isDraft = offer.status === 'draft';
-              const isSent = offer.status === 'sent' || offer.offer_status === 'released';
+              const statusNorm = String(offer.status || offer.offer_status || 'sent').toLowerCase();
+              const isAccepted = statusNorm === 'accepted';
+              const isDeclined = statusNorm === 'declined' || statusNorm === 'rejected';
+              const isDraft = statusNorm === 'draft';
+              const isExpired = statusNorm === 'expired';
+              const isRevoked = statusNorm === 'revoked' || statusNorm === 'withdrawn';
+              const isSent = statusNorm === 'sent' || statusNorm === 'released' || statusNorm === 'pending';
+              const statusBadgeText = isAccepted
+                ? 'ACCEPTED'
+                : isDeclined
+                ? 'DECLINED'
+                : isDraft
+                ? 'DRAFT'
+                : isExpired
+                ? 'EXPIRED'
+                : isRevoked
+                ? 'WITHDRAWN'
+                : 'OFFER SENT';
 
               return (
                 <Card key={offerId} padding="md" className="space-y-4 border border-slate-200">
@@ -250,28 +336,28 @@ export default function HROffers() {
                       </div>
                     </div>
                     <Badge
-                      variant={isAccepted ? 'success' : isDeclined ? 'danger' : isSent ? 'indigo' : 'default'}
+                      variant={isAccepted ? 'success' : (isDeclined || isRevoked) ? 'danger' : isSent ? 'indigo' : 'default'}
                       size="sm"
                     >
-                      {(offer.status || 'sent').toUpperCase()}
+                      {statusBadgeText}
                     </Badge>
                   </div>
 
                   <div className="p-3 bg-slate-50 rounded-xl space-y-2 text-xs">
                     <div className="flex items-center justify-between">
                       <span className="text-slate-500 font-medium">Annual Compensation:</span>
-                      <span className="font-mono font-bold text-emerald-700">{formatSalary(offer.offered_salary) || 'Competitive'}</span>
+                      <span className="font-mono font-bold text-emerald-700">{formatSalary(offer.offered_salary, offer.salary_currency || 'INR') || 'Competitive'}</span>
                     </div>
 
                     <div className="flex items-center justify-between">
                       <span className="text-slate-500 font-medium">Target Start Date:</span>
-                      <span className="font-mono text-slate-800">{offer.joining_date || 'In 2 Weeks'}</span>
+                      <span className="font-mono text-slate-800">{offer.joining_date ? formatDate(offer.joining_date) : 'TBD'}</span>
                     </div>
 
                     {offer.expiry_date && (
                       <div className="flex items-center justify-between">
                         <span className="text-slate-500 font-medium">Offer Expiry:</span>
-                        <span className="font-mono text-slate-800">{offer.expiry_date}</span>
+                        <span className="font-mono text-slate-800">{formatDate(offer.expiry_date)}</span>
                       </div>
                     )}
                   </div>
@@ -293,7 +379,7 @@ export default function HROffers() {
                           size="xs"
                           variant="primary"
                           icon={Send}
-                          onClick={() => handleReleaseOffer(offerId)}
+                          onClick={() => handleReleaseOffer(offer)}
                         >
                           Release Offer
                         </Button>
@@ -312,18 +398,33 @@ export default function HROffers() {
         )
       )}
 
-      {/* ── Modal: Draft Offer Letter ── */}
+      {/* ── Modal: Issue Offer Letter ── */}
       {showDraftModal && (
         <Modal
           isOpen={showDraftModal}
-          onClose={() => setShowDraftModal(false)}
-          title="Draft Official Employment Offer Letter"
+          onClose={() => {
+            if (!isSubmittingDraft) {
+              setShowDraftModal(false);
+              setDraftError('');
+            }
+          }}
+          loading={isSubmittingDraft}
+          title="Issue Official Employment Offer Letter"
           size="md"
         >
           <form onSubmit={handleDraftSubmit} className="space-y-4 text-xs">
+            {draftError && (
+              <div role="alert" className="p-3 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs font-medium">
+                {draftError}
+              </div>
+            )}
+
             <div>
-              <label className="block font-semibold text-slate-700 mb-1">Select Candidate / Application *</label>
+              <label htmlFor="offer-candidate-select" className="block font-semibold text-slate-700 mb-1">
+                Select Candidate / Application *
+              </label>
               <select
+                id="offer-candidate-select"
                 value={draftAppId}
                 onChange={(e) => {
                   const val = e.target.value;
@@ -343,26 +444,28 @@ export default function HROffers() {
             </div>
 
             <Input
-              label="Official Role Designation *"
+              label="Official Role Designation"
               value={designation}
               onChange={(e) => setDesignation(e.target.value)}
               placeholder="e.g. Senior Software Engineer"
               required
             />
 
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <Input
-                label="Annual Compensation (CTC) *"
+                label="Annual Compensation (CTC)"
                 value={offeredSalary}
                 onChange={(e) => setOfferedSalary(e.target.value)}
-                placeholder="e.g. ₹18 LPA"
+                placeholder="e.g. ₹18 LPA or $120,000"
                 required
               />
 
               <div>
-                <label className="block font-semibold text-slate-700 mb-1">Target Start Date *</label>
+                <label htmlFor="offer-joining-date" className="block font-semibold text-slate-700 mb-1">Target Start Date *</label>
                 <input
+                  id="offer-joining-date"
                   type="date"
+                  min={new Date().toISOString().slice(0, 10)}
                   value={joiningDate}
                   onChange={(e) => setJoiningDate(e.target.value)}
                   className="w-full p-2 bg-white border border-slate-200 rounded-xl focus:border-primary-400 focus:outline-none text-xs"
@@ -372,9 +475,11 @@ export default function HROffers() {
             </div>
 
             <div>
-              <label className="block font-semibold text-slate-700 mb-1">Offer Acceptance Deadline</label>
+              <label htmlFor="offer-expiry-date" className="block font-semibold text-slate-700 mb-1">Offer Acceptance Deadline</label>
               <input
+                id="offer-expiry-date"
                 type="date"
+                min={new Date().toISOString().slice(0, 10)}
                 value={expiryDate}
                 onChange={(e) => setExpiryDate(e.target.value)}
                 className="w-full p-2 bg-white border border-slate-200 rounded-xl focus:border-primary-400 focus:outline-none text-xs"
@@ -382,8 +487,9 @@ export default function HROffers() {
             </div>
 
             <div>
-              <label className="block font-semibold text-slate-700 mb-1">Custom Letterhead Content (optional)</label>
+              <label htmlFor="offer-custom-text" className="block font-semibold text-slate-700 mb-1">Custom Letterhead Content (optional)</label>
               <textarea
+                id="offer-custom-text"
                 rows={4}
                 value={offerText}
                 onChange={(e) => setOfferText(e.target.value)}
@@ -393,11 +499,11 @@ export default function HROffers() {
             </div>
 
             <div className="flex gap-2 justify-end pt-3 border-t border-slate-100">
-              <Button type="button" variant="outline" size="sm" onClick={() => setShowDraftModal(false)}>
+              <Button type="button" variant="outline" size="sm" onClick={() => setShowDraftModal(false)} disabled={isSubmittingDraft}>
                 Cancel
               </Button>
-              <Button type="submit" variant="primary" size="sm" disabled={isSubmittingDraft}>
-                {isSubmittingDraft ? 'Generating…' : 'Generate & Issue Offer'}
+              <Button type="submit" variant="primary" size="sm" loading={isSubmittingDraft}>
+                {isSubmittingDraft ? 'Sending Offer…' : 'Send & Issue Offer'}
               </Button>
             </div>
           </form>
@@ -428,12 +534,12 @@ export default function HROffers() {
               <p><strong>Email:</strong> {previewOffer.candidate_email}</p>
               <p><strong>Position:</strong> {previewOffer.designation || previewOffer.job_title}</p>
               <p><strong>Offered Compensation:</strong> <span className="font-bold text-emerald-700">{formatSalary(previewOffer.offered_salary)}</span></p>
-              <p><strong>Joining Date:</strong> {previewOffer.joining_date}</p>
+              <p><strong>Joining Date:</strong> {formatDate(previewOffer.joining_date)}</p>
             </div>
 
             <div className="p-4 bg-white rounded-xl border border-slate-200 whitespace-pre-wrap leading-relaxed font-serif text-slate-800">
               {previewOffer.offer_letter_text ||
-                `OFFICIAL OFFER OF EMPLOYMENT\n\nDear ${previewOffer.candidate_name},\n\nWe are delighted to extend an offer of employment for the position of ${previewOffer.designation || previewOffer.job_title}. Your compensation package will be ${formatSalary(previewOffer.offered_salary)}, with an anticipated joining date of ${previewOffer.joining_date}.\n\nWelcome to the team!`}
+                `OFFICIAL OFFER OF EMPLOYMENT\n\nDear ${previewOffer.candidate_name},\n\nWe are delighted to extend an offer of employment for the position of ${previewOffer.designation || previewOffer.job_title}. Your compensation package will be ${formatSalary(previewOffer.offered_salary)}, with an anticipated joining date of ${formatDate(previewOffer.joining_date)}.\n\nWelcome to the team!`}
             </div>
 
             <div className="flex justify-end pt-2">
@@ -444,6 +550,33 @@ export default function HROffers() {
           </div>
         </Modal>
       )}
+
+      <ConfirmDialog
+        isOpen={!!releaseTarget}
+        onClose={() => {
+          if (!releasingOffer) {
+            setReleaseTarget(null);
+            setReleaseError('');
+          }
+        }}
+        onConfirm={handleConfirmReleaseOffer}
+        title="Release Official Offer Letter"
+        description={
+          releaseTarget
+            ? `Dispatch offer for ${releaseTarget.position} to ${releaseTarget.candidateName}${
+                releaseTarget.salary ? ` (${formatSalary(releaseTarget.salary)})` : ''
+              }?`
+            : ''
+        }
+        consequences={[
+          'The candidate will immediately receive an offer notification and be able to accept or decline.',
+          'Application status moves to Offer Extended in your hiring pipeline.',
+        ]}
+        confirmLabel="Release Offer"
+        variant="primary"
+        loading={releasingOffer}
+        error={releaseError}
+      />
     </div>
   );
 }

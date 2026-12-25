@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback } from 'react';
-import { useParams, Link, useNavigate } from 'react-router-dom';
+import { useParams, Link } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import { apiFetch, getApiUrl } from '../../config/api';
 import {
@@ -21,18 +21,19 @@ import {
   Download,
   RefreshCw,
   Clock,
-  DollarSign,
   ShieldAlert,
   ChevronRight,
   UserCheck,
-  Send
+  Send,
+  Layers
 } from 'lucide-react';
 import Card from '../../components/ui/Card';
 import Badge from '../../components/ui/Badge';
 import Button from '../../components/ui/Button';
 import Avatar from '../../components/ui/Avatar';
 import Header from '../../components/layout/Header';
-import { formatSalary } from '../../utils/helpers';
+import ConfirmDialog from '../../components/ui/ConfirmDialog';
+import { formatSalary, getStatusConfig } from '../../utils/helpers';
 
 const STATUS_VARIANTS = {
   applied: 'default',
@@ -68,8 +69,7 @@ function formatExperience(exp) {
 
 export default function HRCandidateDetail() {
   const { id } = useParams();
-  const navigate = useNavigate();
-  const { firebaseUser, user } = useAuth();
+  const { firebaseUser } = useAuth();
 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -80,6 +80,8 @@ export default function HRCandidateDetail() {
   const [updatingStatus, setUpdatingStatus] = useState(false);
   const [isRescreening, setIsRescreening] = useState(false);
   const [actionSuccess, setActionSuccess] = useState('');
+  const [actionError, setActionError] = useState('');
+  const [pendingStageConfirm, setPendingStageConfirm] = useState(null);
   const [downloadingResume, setDownloadingResume] = useState(false);
 
   // Load application/candidate with tenant check
@@ -90,12 +92,14 @@ export default function HRCandidateDetail() {
     setAccessDenied(false);
 
     try {
-      // 1. Try fetching application directly via /api/applications/:id
+      // 1. Try fetching application directly via /api/applications/:id (explicitly tracking first employer view)
       let appData = null;
+      let viewTrackedOnFetch = false;
       try {
-        const appRes = await apiFetch(`/api/applications/${id}`, {}, firebaseUser);
+        const appRes = await apiFetch(`/api/applications/${id}?track_view=true`, {}, firebaseUser);
         if (appRes && appRes.success && appRes.data) {
           appData = appRes.data;
+          viewTrackedOnFetch = true;
         }
       } catch (err) {
         if (err.status === 403 || err.message?.includes('Access denied')) {
@@ -127,6 +131,18 @@ export default function HRCandidateDetail() {
         return;
       }
 
+      if (!viewTrackedOnFetch && (appData.applicationId || appData.id)) {
+        try {
+          const targetAppId = appData.applicationId || appData.id;
+          const viewRes = await apiFetch(`/api/applications/${targetAppId}/view`, { method: 'POST' }, firebaseUser);
+          if (viewRes?.viewed || viewRes?.viewed_at) {
+            appData = { ...appData, viewed_at: viewRes.viewed_at, is_viewed: true };
+          }
+        } catch {
+          // Non-critical; candidate view remains accessible
+        }
+      }
+
       // Normalize candidate state object
       const normalized = {
         id: appData.id || appData.applicationId || id,
@@ -147,12 +163,13 @@ export default function HRCandidateDetail() {
         about: appData.about || '',
         hasAvatar: appData.hasAvatar,
         avatarUrl: appData.avatarUrl || appData.avatar_url || null,
-        matchScore: appData.matchScore || appData.ai_score || 85,
-        skillMatchScore: appData.skillMatchScore || appData.skill_match_score || 0,
-        resumeScore: appData.resumeScore || appData.resume_score || 0,
-        interviewScore: appData.interviewScore || appData.interview_score || null,
-        finalScore: appData.finalScore || appData.final_score || null,
+        matchScore: appData.matchScore ?? appData.ai_score ?? null,
+        skillMatchScore: appData.skillMatchScore ?? appData.skill_match_score ?? null,
+        resumeScore: appData.resumeScore ?? appData.resume_score ?? null,
+        interviewScore: appData.interviewScore ?? appData.interview_score ?? null,
+        finalScore: appData.finalScore ?? appData.final_score ?? null,
         appliedDate: appData.appliedDate || appData.created_at || '',
+        viewedAt: appData.viewedAt || appData.viewed_at || null,
         coverLetter: appData.coverLetter || appData.cover_letter || '',
         expectedCtc: appData.expectedCtc || appData.expected_ctc || '',
         noticePeriod: appData.noticePeriod || appData.notice_period || '',
@@ -160,7 +177,13 @@ export default function HRCandidateDetail() {
         resumeUrl: appData.resumeUrl || appData.resume_url || null,
         resumeId: appData.resumeId || null,
         resumeFilename: appData.resumeFilename || appData.resume_filename || 'Candidate_Resume.pdf',
+        resumeRawText: appData.resumeRawText || null,
+        storageProvider: appData.storageProvider || null,
         experienceHistory: appData.experienceHistory || [],
+        projects: appData.projects || [],
+        certifications: appData.certifications || [],
+        manuallyEditedFields: appData.manuallyEditedFields || [],
+        links: appData.links || {},
         screening: appData.screening || (appData.analysis_data ? JSON.parse(appData.analysis_data) : null),
       };
 
@@ -202,10 +225,11 @@ export default function HRCandidateDetail() {
   }, [fetchCandidateData]);
 
   // Handle pipeline status update
-  const handleUpdateStatus = async (newStatus) => {
+  const performStatusUpdate = async (newStatus) => {
     if (!candidate || !newStatus) return;
     setUpdatingStatus(true);
     setActionSuccess('');
+    setActionError('');
 
     try {
       const appId = candidate.applicationId || candidate.id;
@@ -219,14 +243,23 @@ export default function HRCandidateDetail() {
       );
 
       setCandidate((prev) => (prev ? { ...prev, status: newStatus } : null));
-      const statusName = newStatus.replace('_', ' ').toUpperCase();
-      setActionSuccess(`Application status successfully updated to ${statusName}.`);
+      const statusName = getStatusConfig(newStatus).label;
+      setActionSuccess(`Application status updated to ${statusName}.`);
       setTimeout(() => setActionSuccess(''), 4000);
     } catch (err) {
-      alert(`Error updating application stage: ${err.message}`);
+      setActionError(err.message || 'Failed to update application stage.');
     } finally {
       setUpdatingStatus(false);
     }
+  };
+
+  const handleUpdateStatus = (newStatus) => {
+    if (!candidate || !newStatus) return;
+    if (['rejected', 'hired', 'offered'].includes(newStatus)) {
+      setPendingStageConfirm(newStatus);
+      return;
+    }
+    performStatusUpdate(newStatus);
   };
 
   // Handle real-time explainable AI re-screening
@@ -234,6 +267,7 @@ export default function HRCandidateDetail() {
     if (!candidate || isRescreening) return;
     setIsRescreening(true);
     setActionSuccess('');
+    setActionError('');
 
     try {
       const appId = candidate.applicationId || candidate.id;
@@ -265,11 +299,11 @@ export default function HRCandidateDetail() {
           matchScore: Math.round(outcome.overallScore),
           screening: updatedScreening,
         }));
-        setActionSuccess(`AI Screening successfully re-evaluated (${Math.round(outcome.overallScore)}% overall fit).`);
+        setActionSuccess(`AI Screening re-evaluated (${Math.round(outcome.overallScore)}% overall fit).`);
         setTimeout(() => setActionSuccess(''), 4000);
       }
     } catch (err) {
-      alert(`Screening evaluation notice: ${err.message}`);
+      setActionError(err.message || 'Unable to trigger AI screening evaluation right now.');
     } finally {
       setIsRescreening(false);
     }
@@ -351,8 +385,7 @@ export default function HRCandidateDetail() {
       document.body.removeChild(a);
       window.URL.revokeObjectURL(objectUrl);
     } catch (err) {
-      console.error('Failed to download resume securely:', err);
-      alert(err.message || 'Failed to download resume document.');
+      setActionError(err.message || 'Failed to download resume document.');
     } finally {
       setDownloadingResume(false);
     }
@@ -360,6 +393,11 @@ export default function HRCandidateDetail() {
 
   return (
     <div className="space-y-6 pb-12">
+      <Header
+        title={candidate.name}
+        subtitle={`${candidate.jobTitle} • Candidate Application Dossier`}
+      />
+
       {/* Top Breadcrumb & Return Action */}
       <div className="flex items-center justify-between gap-4">
         <div className="flex items-center gap-2 text-xs text-slate-500">
@@ -378,11 +416,17 @@ export default function HRCandidateDetail() {
         </Link>
       </div>
 
-      {/* Action Notification Alert */}
+      {/* Action Notification Alerts */}
       {actionSuccess && (
-        <div className="flex items-center gap-2 p-3.5 bg-emerald-50 border border-emerald-200 rounded-2xl text-emerald-800 text-xs font-semibold animate-fadeIn">
+        <div role="status" className="flex items-center gap-2 p-3.5 bg-emerald-50 border border-emerald-200 rounded-2xl text-emerald-800 text-xs font-semibold animate-fade-in">
           <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" />
           <span>{actionSuccess}</span>
+        </div>
+      )}
+      {actionError && (
+        <div role="alert" className="flex items-center gap-2 p-3.5 bg-red-50 border border-red-200 rounded-2xl text-red-800 text-xs font-semibold animate-fade-in">
+          <AlertCircle className="h-4 w-4 text-red-600 shrink-0" />
+          <span>{actionError}</span>
         </div>
       )}
 
@@ -402,10 +446,10 @@ export default function HRCandidateDetail() {
                 <h1 className="text-2xl font-extrabold text-slate-900 tracking-tight">{candidate.name}</h1>
                 <span className="px-2.5 py-0.5 rounded-full bg-primary-50 text-primary-700 border border-primary-200/80 font-bold text-xs flex items-center gap-1">
                   <Sparkles className="h-3.5 w-3.5 text-primary-600" />
-                  <span>{candidate.matchScore}% Match</span>
+                  <span>{candidate.matchScore !== null && candidate.matchScore !== undefined ? `${Math.round(candidate.matchScore)}% Match` : 'Pending Screening'}</span>
                 </span>
                 <Badge variant={STATUS_VARIANTS[candidate.status] || 'default'} size="sm" dot>
-                  {(candidate.status || 'applied').replace('_', ' ').toUpperCase()}
+                  {getStatusConfig(candidate.status).label}
                 </Badge>
               </div>
 
@@ -480,13 +524,13 @@ export default function HRCandidateDetail() {
               </Button>
             )}
 
-            <Link to="/hr/interviews">
+            <Link to={`/hr/interviews?applicationId=${candidate.applicationId || candidate.id}`}>
               <Button size="sm" variant="secondary" icon={Calendar}>
                 Schedule Interview
               </Button>
             </Link>
 
-            <Link to="/hr/offers">
+            <Link to={`/hr/offers?applicationId=${candidate.applicationId || candidate.id}`}>
               <Button size="sm" variant="primary" icon={Award}>
                 Issue Offer
               </Button>
@@ -630,7 +674,7 @@ export default function HRCandidateDetail() {
                     />
                     <path
                       className="text-primary-600 transition-all duration-1000 ease-out"
-                      strokeDasharray={`${Math.min(candidate.matchScore || 85, 100)}, 100`}
+                      strokeDasharray={`${Math.min(candidate.matchScore || 0, 100)}, 100`}
                       strokeWidth="3.5"
                       strokeLinecap="round"
                       stroke="currentColor"
@@ -640,7 +684,7 @@ export default function HRCandidateDetail() {
                   </svg>
                   <div className="absolute flex flex-col items-center">
                     <span className="text-2xl font-black text-slate-900 font-mono tracking-tight">
-                      {candidate.matchScore}%
+                      {candidate.matchScore !== null && candidate.matchScore !== undefined ? `${Math.round(candidate.matchScore)}%` : '—'}
                     </span>
                     <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Overall</span>
                   </div>
@@ -650,41 +694,47 @@ export default function HRCandidateDetail() {
               {/* Dimensional Breakdown bars */}
               <div className="space-y-2 text-xs pt-2">
                 <div className="flex items-center justify-between">
-                  <span className="text-slate-600 font-medium">Skills Match</span>
+                  <span className="text-slate-600 font-medium">Skills Match (40%)</span>
                   <span className="font-bold text-slate-900 font-mono">
-                    {Math.round(candidate.screening?.skillsScore ?? candidate.skillMatchScore ?? 88)}%
+                    {(candidate.screening?.skillsScore ?? candidate.skillMatchScore) !== null && (candidate.screening?.skillsScore ?? candidate.skillMatchScore) !== undefined
+                      ? `${Math.round(candidate.screening?.skillsScore ?? candidate.skillMatchScore)}%`
+                      : 'Pending'}
                   </span>
                 </div>
                 <div className="w-full bg-slate-100 rounded-full h-1.5 overflow-hidden">
                   <div
                     className="bg-indigo-600 h-1.5 rounded-full"
-                    style={{ width: `${Math.min(candidate.screening?.skillsScore ?? candidate.skillMatchScore ?? 88, 100)}%` }}
+                    style={{ width: `${Math.min(candidate.screening?.skillsScore ?? candidate.skillMatchScore ?? 0, 100)}%` }}
                   />
                 </div>
 
                 <div className="flex items-center justify-between pt-1">
-                  <span className="text-slate-600 font-medium">Experience Fit</span>
+                  <span className="text-slate-600 font-medium">Experience Fit (30%)</span>
                   <span className="font-bold text-slate-900 font-mono">
-                    {Math.round(candidate.screening?.experienceScore ?? 85)}%
+                    {candidate.screening?.experienceScore !== null && candidate.screening?.experienceScore !== undefined
+                      ? `${Math.round(candidate.screening.experienceScore)}%`
+                      : 'Pending'}
                   </span>
                 </div>
                 <div className="w-full bg-slate-100 rounded-full h-1.5 overflow-hidden">
                   <div
                     className="bg-blue-600 h-1.5 rounded-full"
-                    style={{ width: `${Math.min(candidate.screening?.experienceScore ?? 85, 100)}%` }}
+                    style={{ width: `${Math.min(candidate.screening?.experienceScore ?? 0, 100)}%` }}
                   />
                 </div>
 
                 <div className="flex items-center justify-between pt-1">
                   <span className="text-slate-600 font-medium">Semantic Role Alignment</span>
                   <span className="font-bold text-slate-900 font-mono">
-                    {Math.round(candidate.screening?.semanticScore ?? 92)}%
+                    {candidate.screening?.semanticScore !== null && candidate.screening?.semanticScore !== undefined
+                      ? `${Math.round(candidate.screening.semanticScore)}%`
+                      : 'Pending'}
                   </span>
                 </div>
                 <div className="w-full bg-slate-100 rounded-full h-1.5 overflow-hidden">
                   <div
                     className="bg-teal-500 h-1.5 rounded-full"
-                    style={{ width: `${Math.min(candidate.screening?.semanticScore ?? 92, 100)}%` }}
+                    style={{ width: `${Math.min(candidate.screening?.semanticScore ?? 0, 100)}%` }}
                   />
                 </div>
               </div>
@@ -725,7 +775,7 @@ export default function HRCandidateDetail() {
                   Quick Actions
                 </span>
 
-                <Link to="/hr/interviews" className="block">
+                <Link to={`/hr/interviews?applicationId=${candidate.applicationId || candidate.id}`} className="block">
                   <Button size="sm" variant="outline" icon={Calendar} className="w-full justify-start text-xs">
                     Move to Interview
                   </Button>
@@ -784,7 +834,7 @@ export default function HRCandidateDetail() {
                 <div>
                   <p className="text-xs font-bold text-slate-900">{candidate.resumeFilename}</p>
                   <p className="text-[11px] text-slate-500">
-                    Storage: Supabase Secure Private Vault • Authenticated Access Only
+                    Storage: {candidate.storageProvider === 'local' ? 'Private Local Storage' : 'Private Cloud Vault'} • Authenticated Access Only
                   </p>
                 </div>
               </div>
@@ -826,15 +876,77 @@ export default function HRCandidateDetail() {
 
             {/* Extracted Academic Education */}
             <div className="space-y-3 pt-2">
-              <h4 className="font-bold text-slate-900 text-sm flex items-center gap-2">
-                <GraduationCap className="h-4 w-4 text-teal-600" />
-                <span>Academic Credentials</span>
-              </h4>
+              <div className="flex items-center justify-between">
+                <h4 className="font-bold text-slate-900 text-sm flex items-center gap-2">
+                  <GraduationCap className="h-4 w-4 text-teal-600" />
+                  <span>Academic Credentials</span>
+                </h4>
+                <Badge
+                  variant={candidate.manuallyEditedFields?.some((f) => ['college', 'degree', 'education'].includes(f)) ? 'primary' : 'default'}
+                  size="xs"
+                >
+                  {candidate.manuallyEditedFields?.some((f) => ['college', 'degree', 'education'].includes(f))
+                    ? 'Candidate Verified'
+                    : 'Resume Parsed'}
+                </Badge>
+              </div>
               <div className="p-4 rounded-2xl bg-white border border-slate-200 space-y-1">
                 <p className="text-xs font-bold text-slate-900">{formatAcademicInfo(candidate)}</p>
-                <p className="text-[11px] text-slate-500">Verified institutional qualification matching minimum job criteria.</p>
+                <p className="text-[11px] text-slate-500">
+                  {candidate.degree || candidate.college
+                    ? 'Academic details submitted on candidate application profile.'
+                    : 'No formal degree details recorded yet.'}
+                </p>
               </div>
             </div>
+
+            {/* Projects & Certifications */}
+            {(candidate.projects?.length > 0 || candidate.certifications?.length > 0) && (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2">
+                {candidate.projects?.length > 0 && (
+                  <div className="space-y-2">
+                    <h4 className="font-bold text-slate-900 text-sm flex items-center gap-2">
+                      <Layers className="h-4 w-4 text-indigo-600" />
+                      <span>Projects Portfolio ({candidate.projects.length})</span>
+                    </h4>
+                    <div className="space-y-2">
+                      {candidate.projects.map((proj, idx) => (
+                        <div key={idx} className="p-3.5 rounded-2xl bg-white border border-slate-200 space-y-1">
+                          <p className="text-xs font-bold text-slate-900">{proj.name || proj.title || 'Project'}</p>
+                          {proj.description && <p className="text-[11px] text-slate-600">{proj.description}</p>}
+                          {Array.isArray(proj.technologies) && proj.technologies.length > 0 && (
+                            <div className="flex flex-wrap gap-1 pt-1">
+                              {proj.technologies.map((tech) => (
+                                <span key={tech} className="px-2 py-0.5 rounded bg-slate-100 text-slate-700 text-[10px] font-semibold">
+                                  {tech}
+                                </span>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {candidate.certifications?.length > 0 && (
+                  <div className="space-y-2">
+                    <h4 className="font-bold text-slate-900 text-sm flex items-center gap-2">
+                      <Award className="h-4 w-4 text-amber-600" />
+                      <span>Certifications ({candidate.certifications.length})</span>
+                    </h4>
+                    <div className="space-y-2">
+                      {candidate.certifications.map((cert, idx) => (
+                        <div key={idx} className="p-3.5 rounded-2xl bg-white border border-slate-200 space-y-1">
+                          <p className="text-xs font-bold text-slate-900">{cert.name || cert.title || 'Certification'}</p>
+                          {cert.issuer && <p className="text-[11px] text-primary-700 font-semibold">{cert.issuer}</p>}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
 
             {/* Extracted Full Resume Text Preview */}
             <div className="space-y-2 pt-2">
@@ -842,8 +954,8 @@ export default function HRCandidateDetail() {
                 <FileText className="h-4 w-4 text-indigo-600" />
                 <span>Extracted Text Content (NLP Parsed)</span>
               </h4>
-              <div className="max-h-72 overflow-y-auto p-4 rounded-2xl bg-slate-900 text-slate-300 font-mono text-[11px] leading-relaxed custom-scrollbar">
-                {candidate.about || `Candidate: ${candidate.name}\nEmail: ${candidate.email}\nPhone: ${candidate.phone || 'N/A'}\nLocation: ${candidate.location}\nSkills: ${(candidate.skills || []).join(', ')}\nExperience: ${formatExperience(candidate.experience)}\nEducation: ${formatAcademicInfo(candidate)}`}
+              <div className="max-h-72 overflow-y-auto p-4 rounded-2xl bg-slate-900 text-slate-300 font-mono text-[11px] leading-relaxed custom-scrollbar whitespace-pre-wrap">
+                {candidate.resumeRawText || candidate.about || `No extracted raw resume text available yet for ${candidate.name}.`}
               </div>
             </div>
           </Card>
@@ -929,14 +1041,14 @@ export default function HRCandidateDetail() {
                     </div>
 
                     <div className="p-4 rounded-2xl bg-white border border-slate-200 shadow-2xs text-center space-y-1">
-                      <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">Education</span>
+                      <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">Education (20%)</span>
                       <p className="text-2xl font-black text-teal-600 font-mono">
                         {Math.round(candidate.screening.educationScore || 0)}%
                       </p>
                     </div>
 
                     <div className="p-4 rounded-2xl bg-white border border-slate-200 shadow-2xs text-center space-y-1">
-                      <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">Semantic Fit</span>
+                      <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">Semantic Bonus</span>
                       <p className="text-2xl font-black text-purple-600 font-mono">
                         {Math.round(candidate.screening.semanticScore || 0)}%
                       </p>
@@ -1107,6 +1219,30 @@ export default function HRCandidateDetail() {
           </Card>
         </div>
       )}
+      <ConfirmDialog
+        isOpen={Boolean(pendingStageConfirm)}
+        onClose={() => {
+          if (!updatingStatus) setPendingStageConfirm(null);
+        }}
+        onConfirm={async () => {
+          if (!pendingStageConfirm) return;
+          const targetStatus = pendingStageConfirm;
+          setPendingStageConfirm(null);
+          await performStatusUpdate(targetStatus);
+        }}
+        title={`Confirm Stage Change: ${pendingStageConfirm ? getStatusConfig(pendingStageConfirm).label : ''}`}
+        description={
+          pendingStageConfirm
+            ? `Move ${candidate.name} (${candidate.jobTitle}) to "${getStatusConfig(pendingStageConfirm).label}"?`
+            : ''
+        }
+        consequences={[
+          'This status update is recorded in the audit log and notifies the candidate immediately.',
+        ]}
+        confirmLabel={`Confirm ${pendingStageConfirm ? getStatusConfig(pendingStageConfirm).label : ''}`}
+        variant={pendingStageConfirm === 'rejected' ? 'danger' : 'primary'}
+        loading={updatingStatus}
+      />
     </div>
   );
 }

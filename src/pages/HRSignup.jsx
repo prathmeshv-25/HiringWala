@@ -242,11 +242,12 @@ export default function HRSignup() {
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                  <label htmlFor="hr-password" className="block text-xs font-semibold text-slate-700 mb-1">Password * (min 6)</label>
+                  <label htmlFor="hr-password" className="block text-xs font-semibold text-slate-700 mb-1">Password * (min 8 chars, upper, number & symbol)</label>
                   <Input
                     id="hr-password"
                     icon={Lock}
                     rightIcon={showPassword ? EyeOff : Eye}
+                    rightIconLabel={showPassword ? 'Hide password' : 'Show password'}
                     onRightIconClick={() => setShowPassword(!showPassword)}
                     type={showPassword ? 'text' : 'password'}
                     placeholder="••••••••"

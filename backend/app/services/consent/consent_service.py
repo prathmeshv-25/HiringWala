@@ -42,10 +42,20 @@ AI_CONSENT_DISCLOSURE: dict[str, Any] = {
         "semantic embeddings."
     ),
     "providers": ["Google Gemini"],
+    "data_processed": [
+        "Uploaded resume text (PDF/DOCX)",
+        "De-identified professional summary, technical skills, work history, education, and project sections",
+        "Private personal fields (Date of Birth and Gender) are NEVER shared with external AI providers",
+    ],
     "purposes": [
         "Structured resume parsing and profile prefill assistance",
-        "Dense vector embedding generation for semantic job matching",
+        "Dense vector embedding generation (gemini-embedding-2) for semantic job matching",
     ],
+    "withdrawal_note": (
+        "Withdrawing consent immediately stops future Gemini resume parsing and embedding generation "
+        "and deletes stored resume vector embeddings. Existing submitted job applications and "
+        "historical screening records remain intact per retention rules."
+    ),
     "non_ai_fallback_note": (
         "Third-party AI consent is strictly optional. If you do not grant consent or later withdraw it, "
         "resume uploads, profile completion, job applications, and local deterministic/TF-IDF screening "
@@ -555,6 +565,7 @@ class ConsentService:
             "provider_scope": latest.provider_scope if latest else None,
             "granted_at": _format_iso(latest.granted_at or latest.created_at) if (latest and latest.agreed) else None,
             "revoked_at": _format_iso(latest.revoked_at) if latest else None,
+            "updated_at": _format_iso(latest.updated_at or latest.revoked_at or latest.granted_at or latest.created_at) if latest else None,
             "disclosure": AI_CONSENT_DISCLOSURE,
         }
 

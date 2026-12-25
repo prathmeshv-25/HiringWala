@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import {
   Sparkles, CheckCircle2, XCircle, AlertCircle, Award, BrainCircuit,
   Calendar, Clock, Check, X, ArrowRight, ShieldCheck, HelpCircle,
@@ -7,8 +8,10 @@ import {
 import Modal from '../ui/Modal';
 import Badge from '../ui/Badge';
 import Button from '../ui/Button';
+import { formatDate } from '../../utils/helpers';
 
 export default function TransparencyReportModal({ isOpen, onClose, application }) {
+  const navigate = useNavigate();
   const [activeTab, setActiveTab] = useState('overview'); // 'overview' | 'screening' | 'technical' | 'hr'
 
   if (!application) return null;
@@ -29,22 +32,33 @@ export default function TransparencyReportModal({ isOpen, onClose, application }
     analysis = {};
   }
 
-  // Scores
-  const skillScore = Math.round(Number(app.skill_match_score || app.skillMatchScore || app.ai_score || 82));
-  const resumeScore = Math.round(Number(app.resume_score || app.resumeScore || app.semantic_score || 76));
-  const interviewScore = app.interview_score || app.interviewScore
-    ? Math.round(Number(app.interview_score || app.interviewScore))
-    : (status === 'interview_done' || status === 'offered' || status === 'hired' ? 80 : null);
-  
-  const finalScore = app.final_score || app.finalScore || app.composite_score || app.compositeScore
-    ? Math.round(Number(app.final_score || app.finalScore || app.composite_score || app.compositeScore))
-    : Math.round(skillScore * 0.4 + resumeScore * 0.3 + (interviewScore ? interviewScore * 0.3 : resumeScore * 0.3));
+  // Scores (real API/analysis values only; null = pending)
+  const parseScore = (val) => (val !== null && val !== undefined && val !== '' && !isNaN(Number(val)) ? Math.round(Number(val)) : null);
+  const skillScore = parseScore(app.skill_match_score ?? app.skillMatchScore ?? app.ai_score ?? analysis?.skillMatchScore);
+  const resumeScore = parseScore(app.resume_score ?? app.resumeScore ?? app.semantic_score ?? analysis?.semanticScore);
+  const interviewScore = parseScore(app.interview_score ?? app.interviewScore ?? analysis?.interviewScore);
+  const explicitFinal = parseScore(app.final_score ?? app.finalScore ?? app.composite_score ?? app.compositeScore);
+  const finalScore = explicitFinal !== null
+    ? explicitFinal
+    : (skillScore !== null && resumeScore !== null && interviewScore !== null
+        ? Math.round(skillScore * 0.4 + resumeScore * 0.3 + interviewScore * 0.3)
+        : (skillScore ?? resumeScore));
 
-  // Extract skills breakdown
-  const skillsList = analysis?.skillMatch?.matched || ['React', 'JavaScript', 'SQL', 'Git'];
-  const missingSkills = analysis?.skillMatch?.missing || ['TypeScript', 'Docker', 'System Design'];
-  const requiredSkillsRaw = app.skills_required || 'React, Node.js, SQL, TypeScript, Docker';
-  const requiredSkills = requiredSkillsRaw.split(',').map(s => s.trim()).filter(Boolean);
+  // Extract skills breakdown (truthful only; never invent unmatched/matched skills)
+  const skillsList = Array.isArray(analysis?.skillMatch?.matched)
+    ? analysis.skillMatch.matched
+    : (Array.isArray(analysis?.matched_skills) ? analysis.matched_skills : []);
+  const missingSkills = Array.isArray(analysis?.skillMatch?.missing)
+    ? analysis.skillMatch.missing
+    : (Array.isArray(analysis?.missing_skills) ? analysis.missing_skills : []);
+  const requiredSkillsRaw = app.skills_required || app.required_skills || '';
+  const requiredSkills = requiredSkillsRaw
+    ? String(requiredSkillsRaw).split(',').map((s) => s.trim()).filter(Boolean)
+    : [];
+  const technicalReview = analysis?.technicalReview || app.technical_review || null;
+  const hrReview = analysis?.hrReview || app.hr_review || null;
+  const hrScore = parseScore(hrReview?.score ?? app.hr_score ?? app.hrScore);
+  const hrDecisionNotes = app.hr_decision_notes || app.hrDecisionNotes || hrReview?.notes || '';
 
   // Status mapping
   const statusDetails = {
@@ -59,7 +73,7 @@ export default function TransparencyReportModal({ isOpen, onClose, application }
   }[status] || { label: status, color: 'bg-slate-50 text-slate-700 border-slate-200', step: 1 };
 
   return (
-    <Modal isOpen={isOpen} onClose={onClose} size="xl" title="">
+    <Modal isOpen={isOpen} onClose={onClose} size="xl" title={`Transparency Report — ${app?.job_title || 'Application'}`}>
       <div className="space-y-6 -mt-2">
         
         {/* ── 1. HEADER: Title & Transparency Value Proposition ── */}
@@ -73,7 +87,7 @@ export default function TransparencyReportModal({ isOpen, onClose, application }
               {jobTitle}
             </h2>
             <p className="text-xs font-semibold text-slate-500 mt-0.5">
-              {companyName} • Application #{app.id} • Submitted {app.applied_at ? new Date(app.applied_at).toLocaleDateString('en-IN') : 'Recently'}
+              {companyName} • Application #{app.id} • Submitted {app.applied_at ? formatDate(app.applied_at) : 'Recently'}
             </p>
           </div>
 
@@ -111,7 +125,7 @@ export default function TransparencyReportModal({ isOpen, onClose, application }
             <div className="flex items-center gap-2">
               <span className="text-xs font-bold text-slate-500">Composite Score:</span>
               <span className="text-xl font-black text-cyan-700 bg-white px-3 py-1 rounded-xl border border-slate-200 shadow-2xs">
-                {finalScore}%
+                {finalScore !== null ? `${finalScore}%` : 'Pending'}
               </span>
             </div>
           </div>
@@ -125,12 +139,16 @@ export default function TransparencyReportModal({ isOpen, onClose, application }
                   40% Weight
                 </span>
               </div>
-              <div className="text-2xl font-black text-blue-600">{skillScore}%</div>
+              <div className="text-2xl font-black text-blue-600">
+                {skillScore !== null ? `${skillScore}%` : 'Pending'}
+              </div>
               <p className="text-[10px] text-slate-500 leading-tight">
-                Contributes {((skillScore * 0.40)).toFixed(1)} pts to final ranking
+                {skillScore !== null
+                  ? `Contributes ${(skillScore * 0.40).toFixed(1)} pts to final ranking`
+                  : 'Awaiting AI screening analysis'}
               </p>
               <div className="w-full bg-slate-100 rounded-full h-1.5 overflow-hidden">
-                <div className="bg-blue-600 h-1.5 rounded-full" style={{ width: `${skillScore}%` }} />
+                <div className="bg-blue-600 h-1.5 rounded-full" style={{ width: `${skillScore ?? 0}%` }} />
               </div>
             </div>
 
@@ -142,12 +160,16 @@ export default function TransparencyReportModal({ isOpen, onClose, application }
                   30% Weight
                 </span>
               </div>
-              <div className="text-2xl font-black text-purple-600">{resumeScore}%</div>
+              <div className="text-2xl font-black text-purple-600">
+                {resumeScore !== null ? `${resumeScore}%` : 'Pending'}
+              </div>
               <p className="text-[10px] text-slate-500 leading-tight">
-                Contributes {((resumeScore * 0.30)).toFixed(1)} pts to final ranking
+                {resumeScore !== null
+                  ? `Contributes ${(resumeScore * 0.30).toFixed(1)} pts to final ranking`
+                  : 'Calculated during semantic scoring'}
               </p>
               <div className="w-full bg-slate-100 rounded-full h-1.5 overflow-hidden">
-                <div className="bg-purple-600 h-1.5 rounded-full" style={{ width: `${resumeScore}%` }} />
+                <div className="bg-purple-600 h-1.5 rounded-full" style={{ width: `${resumeScore ?? 0}%` }} />
               </div>
             </div>
 
@@ -175,8 +197,8 @@ export default function TransparencyReportModal({ isOpen, onClose, application }
         </div>
 
         {/* ── 4. STAGE-WISE TAB NAVIGATION ── */}
-        <div className="border-b border-slate-200">
-          <div className="flex space-x-1 sm:space-x-4">
+        <div className="border-b border-slate-200 overflow-x-auto">
+          <div role="tablist" aria-label="Transparency report stages" className="flex space-x-1 sm:space-x-4 min-w-max">
             {[
               { id: 'overview', label: '1. Resume Screening', icon: FileText },
               { id: 'technical', label: '2. Technical Interview', icon: BrainCircuit },
@@ -187,8 +209,11 @@ export default function TransparencyReportModal({ isOpen, onClose, application }
               return (
                 <button
                   key={tab.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={isActive}
                   onClick={() => setActiveTab(tab.id)}
-                  className={`flex items-center gap-2 pb-3 px-2 text-xs font-bold border-b-2 transition-all cursor-pointer ${
+                  className={`flex items-center gap-2 pb-3 px-2 text-xs font-bold border-b-2 transition-all cursor-pointer whitespace-nowrap ${
                     isActive
                       ? 'border-cyan-600 text-cyan-700'
                       : 'border-transparent text-slate-500 hover:text-slate-900'
@@ -215,19 +240,21 @@ export default function TransparencyReportModal({ isOpen, onClose, application }
                   Your Key Strengths
                 </div>
                 <div className="space-y-2 text-xs">
-                  {skillsList.map((skill, idx) => (
-                    <div key={idx} className="flex items-center gap-2 bg-white px-3 py-2 rounded-xl border border-emerald-100 text-slate-800 font-semibold shadow-2xs">
-                      <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
-                      <span>{skill}</span>
-                      <span className="ml-auto text-[10px] text-emerald-600 font-bold bg-emerald-50 px-2 py-0.5 rounded-md">
-                        Strong Match
-                      </span>
-                    </div>
-                  ))}
-                  <div className="flex items-center gap-2 bg-white px-3 py-2 rounded-xl border border-emerald-100 text-slate-800 font-semibold shadow-2xs">
-                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
-                    <span>Portfolio & Project Experience verified</span>
-                  </div>
+                  {skillsList.length > 0 ? (
+                    skillsList.map((skill, idx) => (
+                      <div key={idx} className="flex items-center gap-2 bg-white px-3 py-2 rounded-xl border border-emerald-100 text-slate-800 font-semibold shadow-2xs">
+                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+                        <span>{skill}</span>
+                        <span className="ml-auto text-[10px] text-emerald-600 font-bold bg-emerald-50 px-2 py-0.5 rounded-md">
+                          Strong Match
+                        </span>
+                      </div>
+                    ))
+                  ) : (
+                    <p className="text-xs text-slate-500 bg-white px-3 py-2.5 rounded-xl border border-emerald-100">
+                      Matched skill highlights will appear once AI screening finishes for this role.
+                    </p>
+                  )}
                 </div>
               </div>
 
@@ -238,18 +265,28 @@ export default function TransparencyReportModal({ isOpen, onClose, application }
                   Areas to Improve / Skill Gaps
                 </div>
                 <div className="space-y-2 text-xs">
-                  {missingSkills.map((gap, idx) => (
-                    <div key={idx} className="flex items-center gap-2 bg-white px-3 py-2 rounded-xl border border-amber-100 text-slate-800 font-semibold shadow-2xs">
-                      <span className="w-1.5 h-1.5 rounded-full bg-amber-500" />
-                      <span>{gap}</span>
-                      <span className="ml-auto text-[10px] text-amber-600 font-bold bg-amber-50 px-2 py-0.5 rounded-md">
-                        Target Skill
-                      </span>
-                    </div>
-                  ))}
-                  <p className="text-[11px] text-slate-500 pt-1 leading-relaxed">
-                    💡 <strong>Tip:</strong> Adding small hands-on projects or open-source PRs with these technologies can lift your resume score by 15-20%.
-                  </p>
+                  {missingSkills.length > 0 ? (
+                    <>
+                      {missingSkills.map((gap, idx) => (
+                        <div key={idx} className="flex items-center gap-2 bg-white px-3 py-2 rounded-xl border border-amber-100 text-slate-800 font-semibold shadow-2xs">
+                          <span className="w-1.5 h-1.5 rounded-full bg-amber-500" />
+                          <span>{gap}</span>
+                          <span className="ml-auto text-[10px] text-amber-600 font-bold bg-amber-50 px-2 py-0.5 rounded-md">
+                            Target Skill
+                          </span>
+                        </div>
+                      ))}
+                      <p className="text-[11px] text-slate-500 pt-1 leading-relaxed">
+                        💡 <strong>Tip:</strong> Adding verifiable project experience with these skills can strengthen future screening matches.
+                      </p>
+                    </>
+                  ) : (
+                    <p className="text-xs text-slate-600 bg-white px-3 py-2.5 rounded-xl border border-amber-100">
+                      {requiredSkills.length === 0
+                        ? 'No explicit skill gap list available until role requirements are screened.'
+                        : 'No unmatched required skills were flagged for this application.'}
+                    </p>
+                  )}
                 </div>
               </div>
             </div>
@@ -269,14 +306,13 @@ export default function TransparencyReportModal({ isOpen, onClose, application }
               </div>
 
               <div className="divide-y divide-slate-100">
-                {requiredSkills.map((reqSkill, idx) => {
+                {requiredSkills.length > 0 ? requiredSkills.map((reqSkill, idx) => {
                   const isMatched = skillsList.some(s => s.toLowerCase() === reqSkill.toLowerCase());
-                  const isPartial = !isMatched && (idx % 2 === 0);
                   const statusInfo = isMatched
                     ? { text: '✓ Matched', badge: 'bg-emerald-50 text-emerald-700 border-emerald-200', note: 'Explicitly found in resume' }
-                    : isPartial
-                    ? { text: '△ Partial', badge: 'bg-purple-50 text-purple-700 border-purple-200', note: 'Related conceptual foundation found' }
-                    : { text: '✗ Missing', badge: 'bg-rose-50 text-rose-700 border-rose-200', note: 'Not detected in resume' };
+                    : skillsList.length > 0
+                    ? { text: '✗ Missing', badge: 'bg-rose-50 text-rose-700 border-rose-200', note: 'Not detected in resume' }
+                    : { text: 'Pending', badge: 'bg-slate-50 text-slate-600 border-slate-200', note: 'Awaiting skill screening comparison' };
 
                   return (
                     <div key={idx} className="px-4 py-3 flex items-center justify-between text-xs hover:bg-slate-50/50">
@@ -289,7 +325,11 @@ export default function TransparencyReportModal({ isOpen, onClose, application }
                       </span>
                     </div>
                   );
-                })}
+                }) : (
+                  <div className="px-4 py-6 text-center text-xs text-slate-500">
+                    No explicit required skills were listed on this job posting.
+                  </div>
+                )}
               </div>
             </div>
           </div>
@@ -298,69 +338,47 @@ export default function TransparencyReportModal({ isOpen, onClose, application }
         {/* ── 6. TAB 2: TECHNICAL INTERVIEW EVALUATION ── */}
         {activeTab === 'technical' && (
           <div className="space-y-4 animate-fade-in">
-            {statusDetails.step >= 4 ? (
+            {(interviewScore !== null || technicalReview) ? (
               <div className="space-y-4">
-                <div className="bg-cyan-50/40 border border-cyan-200 rounded-2xl p-4 flex items-center justify-between">
+                <div className="bg-cyan-50/40 border border-cyan-200 rounded-2xl p-4 flex items-center justify-between gap-3">
                   <div className="space-y-1">
                     <span className="text-[10px] font-bold uppercase tracking-wider text-cyan-800">
-                      Round 2 — Technical Assessment
+                      Interview Evaluation
                     </span>
                     <h4 className="text-sm font-black text-slate-900">
-                      Technical Systems & Coding Evaluation
+                      Technical Assessment Feedback
                     </h4>
-                    <p className="text-xs text-slate-600">
-                      Evaluated by: {app.interviewerName || 'Senior Technical Architect'}
-                    </p>
+                    {app.interviewerName && (
+                      <p className="text-xs text-slate-600">
+                        Evaluated by: {app.interviewerName}
+                      </p>
+                    )}
                   </div>
-                  <div className="text-right">
-                    <div className="text-2xl font-black text-cyan-700">
-                      {interviewScore || 78}%
+                  {interviewScore !== null && (
+                    <div className="text-right">
+                      <div className="text-2xl font-black text-cyan-700">
+                        {interviewScore}%
+                      </div>
+                      <span className="text-[10px] font-bold text-cyan-700">Recorded Score</span>
                     </div>
-                    <span className="text-[10px] font-bold text-emerald-600">✓ Round Passed</span>
-                  </div>
+                  )}
                 </div>
 
-                {/* Score breakdown across evaluation criteria */}
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                  <div className="bg-slate-50 p-3.5 rounded-xl border border-slate-200">
-                    <span className="text-[11px] font-semibold text-slate-600">Technical Knowledge</span>
-                    <div className="text-xl font-bold text-slate-900 mt-1">78%</div>
-                    <p className="text-[10px] text-slate-500 mt-0.5">Good practical understanding</p>
+                {technicalReview?.feedback && (
+                  <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 text-xs space-y-1">
+                    <span className="font-bold text-slate-800">Evaluator Notes:</span>
+                    <p className="text-slate-600 leading-relaxed">{technicalReview.feedback}</p>
                   </div>
-                  <div className="bg-slate-50 p-3.5 rounded-xl border border-slate-200">
-                    <span className="text-[11px] font-semibold text-slate-600">Problem Solving</span>
-                    <div className="text-xl font-bold text-slate-900 mt-1">72%</div>
-                    <p className="text-[10px] text-slate-500 mt-0.5">Understands core logic</p>
-                  </div>
-                  <div className="bg-slate-50 p-3.5 rounded-xl border border-slate-200">
-                    <span className="text-[11px] font-semibold text-slate-600">Communication</span>
-                    <div className="text-xl font-bold text-slate-900 mt-1">84%</div>
-                    <p className="text-[10px] text-slate-500 mt-0.5">Clear technical explanation</p>
-                  </div>
-                </div>
-
-                {/* Evaluator observations */}
-                <div className="space-y-3 pt-2">
-                  <div className="p-3.5 rounded-xl bg-emerald-50/70 border border-emerald-200 text-xs">
-                    <span className="font-bold text-emerald-900">Evaluator Highlight: </span>
-                    <span className="text-emerald-800">
-                      Candidate demonstrated solid React architecture and database schema design skills with clean, readable code.
-                    </span>
-                  </div>
-                  <div className="p-3.5 rounded-xl bg-amber-50/70 border border-amber-200 text-xs">
-                    <span className="font-bold text-amber-900">Area for Growth: </span>
-                    <span className="text-amber-800">
-                      Can improve optimization under time pressure and practice large-scale distributed caching questions.
-                    </span>
-                  </div>
-                </div>
+                )}
               </div>
             ) : (
               <div className="p-8 text-center bg-slate-50 rounded-2xl border border-dashed border-slate-200 space-y-2">
                 <Clock className="w-8 h-8 text-slate-400 mx-auto" />
-                <h4 className="text-sm font-bold text-slate-800">Technical Round Pending</h4>
+                <h4 className="text-sm font-bold text-slate-800">
+                  {statusDetails.step >= 4 ? 'Technical Feedback Pending Entry' : 'Technical Round Pending'}
+                </h4>
                 <p className="text-xs text-slate-500 max-w-sm mx-auto">
-                  Detailed technical feedback and ratings will appear here as soon as your interview round is scheduled and completed.
+                  Detailed technical scores and evaluator notes will appear here once your recruiter records the interview evaluation.
                 </p>
               </div>
             )}
@@ -370,54 +388,40 @@ export default function TransparencyReportModal({ isOpen, onClose, application }
         {/* ── 7. TAB 3: HR & MANAGERIAL ROUND / FINAL DECISION ── */}
         {activeTab === 'hr' && (
           <div className="space-y-4 animate-fade-in">
-            {statusDetails.step >= 5 ? (
+            {(hrScore !== null || hrDecisionNotes) ? (
               <div className="space-y-4">
-                <div className="bg-purple-50/40 border border-purple-200 rounded-2xl p-4 flex items-center justify-between">
+                <div className="bg-purple-50/40 border border-purple-200 rounded-2xl p-4 flex items-center justify-between gap-3">
                   <div className="space-y-1">
                     <span className="text-[10px] font-bold uppercase tracking-wider text-purple-800">
-                      Round 3 — HR & Culture Fit
+                      HR & Hiring Decision
                     </span>
                     <h4 className="text-sm font-black text-slate-900">
-                      Culture Fit, Collaboration & Compensation Discussion
+                      Hiring Team Review
                     </h4>
-                    <p className="text-xs text-slate-600">
-                      Evaluated by HR Leadership Team
-                    </p>
                   </div>
-                  <div className="text-right">
-                    <div className="text-2xl font-black text-purple-700">85%</div>
-                    <span className="text-[10px] font-bold text-emerald-600">✓ HR Fit Approved</span>
-                  </div>
+                  {hrScore !== null && (
+                    <div className="text-right">
+                      <div className="text-2xl font-black text-purple-700">{hrScore}%</div>
+                      <span className="text-[10px] font-bold text-purple-700">HR Evaluation</span>
+                    </div>
+                  )}
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                  <div className="bg-slate-50 p-3.5 rounded-xl border border-slate-200">
-                    <span className="text-[11px] font-semibold text-slate-600">Communication</span>
-                    <div className="text-xl font-bold text-slate-900 mt-1">85%</div>
+                {hrDecisionNotes && (
+                  <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 text-xs space-y-1">
+                    <span className="font-bold text-slate-800">Recruiter Decision Commentary:</span>
+                    <p className="text-slate-600 leading-relaxed">{hrDecisionNotes}</p>
                   </div>
-                  <div className="bg-slate-50 p-3.5 rounded-xl border border-slate-200">
-                    <span className="text-[11px] font-semibold text-slate-600">Professionalism</span>
-                    <div className="text-xl font-bold text-slate-900 mt-1">88%</div>
-                  </div>
-                  <div className="bg-slate-50 p-3.5 rounded-xl border border-slate-200">
-                    <span className="text-[11px] font-semibold text-slate-600">Team Collaboration</span>
-                    <div className="text-xl font-bold text-slate-900 mt-1">80%</div>
-                  </div>
-                </div>
-
-                <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 text-xs space-y-1">
-                  <span className="font-bold text-slate-800">Recruiter Decision Commentary:</span>
-                  <p className="text-slate-600 leading-relaxed">
-                    {app.hr_decision_notes || app.hrDecisionNotes || 'Strong communication, proactive mindset, and good alignment with company values. Approved for final consideration.'}
-                  </p>
-                </div>
+                )}
               </div>
             ) : (
               <div className="p-8 text-center bg-slate-50 rounded-2xl border border-dashed border-slate-200 space-y-2">
                 <Award className="w-8 h-8 text-slate-400 mx-auto" />
-                <h4 className="text-sm font-bold text-slate-800">HR Round Pending</h4>
+                <h4 className="text-sm font-bold text-slate-800">
+                  {statusDetails.step >= 5 ? 'HR Notes Not Yet Published' : 'HR Round Pending'}
+                </h4>
                 <p className="text-xs text-slate-500 max-w-sm mx-auto">
-                  Managerial and HR review feedback will unlock following the technical screening phase.
+                  Final HR decision notes and compensation discussion outcomes will unlock once recorded by the hiring team.
                 </p>
               </div>
             )}
@@ -433,14 +437,14 @@ export default function TransparencyReportModal({ isOpen, onClose, application }
             <Button variant="outline" size="sm" onClick={onClose}>
               Close Report
             </Button>
-            {status === 'offered' && (
+            {(status === 'offered' || status === 'hired') && (
               <Button
                 variant="primary"
                 size="sm"
                 className="bg-emerald-600 hover:bg-emerald-700 text-white"
                 onClick={() => {
                   onClose();
-                  window.location.href = '/candidate/offers';
+                  navigate('/candidate/offers');
                 }}
               >
                 View Official Offer Letter →

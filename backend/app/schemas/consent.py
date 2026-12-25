@@ -75,7 +75,9 @@ class ConsentDisclosure(BaseModel):
     title: str
     summary: str
     providers: list[str]
+    data_processed: list[str] = []
     purposes: list[str]
+    withdrawal_note: str | None = None
     non_ai_fallback_note: str
 
 
@@ -90,4 +92,5 @@ class ConsentStatusResponse(BaseModel):
     provider_scope: str | None = None
     granted_at: str | None = None
     revoked_at: str | None = None
+    updated_at: str | None = None
     disclosure: ConsentDisclosure

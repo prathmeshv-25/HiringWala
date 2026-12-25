@@ -9,8 +9,9 @@ import Header from '../../components/layout/Header';
 import Card from '../../components/ui/Card';
 import Badge from '../../components/ui/Badge';
 import Button from '../../components/ui/Button';
+import ConfirmDialog from '../../components/ui/ConfirmDialog';
 import EmptyState from '../../components/ui/EmptyState';
-import { formatSalary } from '../../utils/helpers';
+import { formatSalary, formatDate } from '../../utils/helpers';
 
 export default function CandidateOffers() {
   const { firebaseUser } = useAuth();
@@ -20,6 +21,9 @@ export default function CandidateOffers() {
   const [error, setError] = useState('');
   const [respondingId, setRespondingId] = useState(null);
   const [responseSuccess, setResponseSuccess] = useState('');
+  const [confirmOfferAction, setConfirmOfferAction] = useState(null);
+  const [declineReason, setDeclineReason] = useState('');
+  const [respondError, setRespondError] = useState('');
 
   const loadOffers = useCallback(async () => {
     setLoading(true);
@@ -44,21 +48,39 @@ export default function CandidateOffers() {
   }, [loadOffers]);
 
   // ── Handle Accept / Decline Respond ───────────────────────
-  const handleRespond = async (offerId, responseType) => {
-    const confirmMsg =
-      responseType === 'accepted'
-        ? 'Accept this official job offer? Congratulations on your new role!'
-        : 'Decline this job offer? This decision is permanent.';
+  const openRespondConfirm = (offer, responseType) => {
+    const offerId = offer.id || offer.offer_id;
+    setRespondError('');
+    setDeclineReason('');
+    setConfirmOfferAction({
+      offerId,
+      offerTitle: offer.designation || offer.job_title || 'this position',
+      companyName: offer.company_name || 'the employer',
+      offeredSalary: offer.offered_salary || offer.salary,
+      joiningDate: offer.joining_date,
+      responseType,
+    });
+  };
 
-    if (!window.confirm(confirmMsg)) return;
+  const handleConfirmOfferResponse = async () => {
+    if (!confirmOfferAction || respondingId) return;
+    const { offerId, responseType } = confirmOfferAction;
+    const trimmedReason = declineReason.trim();
 
     setRespondingId(offerId);
+    setRespondError('');
     try {
+      const payload = { response: responseType };
+      if (responseType === 'declined' && trimmedReason) {
+        payload.reason = trimmedReason;
+        payload.candidateNotes = trimmedReason;
+      }
+
       await apiFetch(
         `/api/offers/${offerId}/respond`,
         {
           method: 'POST',
-          body: JSON.stringify({ response: responseType }),
+          body: JSON.stringify(payload),
         },
         firebaseUser
       );
@@ -66,7 +88,12 @@ export default function CandidateOffers() {
       setOffers((prev) =>
         prev.map((o) =>
           (o.id === offerId || o.offer_id === offerId)
-            ? { ...o, status: responseType, offer_status: responseType }
+            ? {
+                ...o,
+                status: responseType,
+                offer_status: responseType,
+                ...(responseType === 'declined' && trimmedReason ? { candidate_notes: trimmedReason } : {}),
+              }
             : o
         )
       );
@@ -75,9 +102,11 @@ export default function CandidateOffers() {
           ? 'Offer ACCEPTED! Congratulations on your new position!'
           : 'Offer declined.'
       );
+      setConfirmOfferAction(null);
+      setDeclineReason('');
       setTimeout(() => setResponseSuccess(''), 5000);
     } catch (err) {
-      alert(`Failed to update offer response: ${err.message}`);
+      setRespondError(err.message || 'Failed to update offer response.');
     } finally {
       setRespondingId(null);
     }
@@ -132,12 +161,12 @@ export default function CandidateOffers() {
           <div className="space-y-6">
             {offers.map((offer) => {
               const offerId = offer.id || offer.offer_id;
-              const isAccepted = offer.status === 'accepted' || offer.offer_status === 'accepted';
-              const isDeclined =
-                offer.status === 'declined' ||
-                offer.offer_status === 'declined' ||
-                offer.status === 'rejected';
-              const isPending = !isAccepted && !isDeclined;
+              const offerStatus = String(offer.status || offer.offer_status || '').toLowerCase();
+              const isAccepted = offerStatus === 'accepted';
+              const isDeclined = offerStatus === 'declined' || offerStatus === 'rejected';
+              const isExpired = offerStatus === 'expired';
+              const isRevoked = offerStatus === 'revoked' || offerStatus === 'withdrawn';
+              const isPending = ['sent', 'released', 'pending'].includes(offerStatus);
 
               return (
                 <Card
@@ -146,8 +175,10 @@ export default function CandidateOffers() {
                   className={`transition-all border-2 ${
                     isAccepted
                       ? 'border-emerald-400 bg-gradient-to-r from-emerald-50/40 via-white to-white'
-                      : isDeclined
+                      : isDeclined || isRevoked
                       ? 'border-red-200 bg-slate-50'
+                      : isExpired
+                      ? 'border-slate-200 bg-slate-50'
                       : 'border-primary-200 shadow-xl'
                   }`}
                 >
@@ -168,13 +199,17 @@ export default function CandidateOffers() {
                       </div>
 
                       <Badge
-                        variant={isAccepted ? 'success' : isDeclined ? 'danger' : 'purple'}
+                        variant={isAccepted ? 'success' : (isDeclined || isRevoked) ? 'danger' : isExpired ? 'default' : 'purple'}
                         size="lg"
                       >
                         {isAccepted
                           ? 'Offer Accepted — Hired!'
                           : isDeclined
                           ? 'Offer Declined'
+                          : isExpired
+                          ? 'Offer Expired'
+                          : isRevoked
+                          ? 'Offer Withdrawn'
                           : 'Action Required — Review Offer'}
                       </Badge>
                     </div>
@@ -201,7 +236,7 @@ export default function CandidateOffers() {
                           Annual Compensation / CTC
                         </span>
                         <span className="text-lg font-extrabold text-emerald-700 font-mono mt-0.5 block">
-                          {formatSalary(offer.offered_salary || offer.salary)}
+                          {formatSalary(offer.offered_salary || offer.salary, offer.salary_currency || 'INR')}
                         </span>
                       </div>
 
@@ -210,7 +245,7 @@ export default function CandidateOffers() {
                           Joining Date
                         </span>
                         <span className="text-lg font-extrabold text-slate-900 font-mono mt-0.5 block">
-                          {offer.joining_date}
+                          {offer.joining_date ? formatDate(offer.joining_date) : 'TBD'}
                         </span>
                       </div>
                     </div>
@@ -218,7 +253,7 @@ export default function CandidateOffers() {
                     {/* Official Letter Text Preview */}
                     <div className="p-4 bg-slate-900 text-slate-200 rounded-2xl text-xs font-mono whitespace-pre-wrap leading-relaxed border border-slate-800">
                       {offer.offer_letter_text ||
-                        `OFFICIAL OFFER OF EMPLOYMENT\n\nDear Candidate,\n\nWe are delighted to extend an offer for ${offer.designation || offer.job_title} at ${offer.company_name}. Compensation: ${formatSalary(offer.offered_salary || offer.salary)}.\n\nWelcome!`}
+                        `OFFICIAL OFFER OF EMPLOYMENT\n\nDear Candidate,\n\nWe are delighted to extend an offer for ${offer.designation || offer.job_title} at ${offer.company_name}. Compensation: ${formatSalary(offer.offered_salary || offer.salary, offer.salary_currency || 'INR')}.\n\nWelcome!`}
                     </div>
 
                     {/* Actions for Pending Offer */}
@@ -228,7 +263,7 @@ export default function CandidateOffers() {
                           size="md"
                           variant="outline"
                           icon={XCircle}
-                          onClick={() => handleRespond(offerId, 'declined')}
+                          onClick={() => openRespondConfirm(offer, 'declined')}
                           disabled={respondingId === offerId}
                           className="text-red-600 border-red-200 hover:bg-red-50 w-full sm:w-auto"
                         >
@@ -239,7 +274,7 @@ export default function CandidateOffers() {
                           size="md"
                           variant="primary"
                           icon={CheckCircle2}
-                          onClick={() => handleRespond(offerId, 'accepted')}
+                          onClick={() => openRespondConfirm(offer, 'accepted')}
                           disabled={respondingId === offerId}
                           className="bg-emerald-600 hover:bg-emerald-700 text-white font-bold w-full sm:w-auto shadow-lg shadow-emerald-600/20"
                         >
@@ -254,6 +289,66 @@ export default function CandidateOffers() {
           </div>
         )
       )}
+
+      <ConfirmDialog
+        isOpen={!!confirmOfferAction}
+        onClose={() => {
+          if (!respondingId) {
+            setConfirmOfferAction(null);
+            setDeclineReason('');
+            setRespondError('');
+          }
+        }}
+        onConfirm={handleConfirmOfferResponse}
+        title={
+          confirmOfferAction?.responseType === 'accepted'
+            ? `Accept Offer from ${confirmOfferAction.companyName}`
+            : `Decline Offer from ${confirmOfferAction?.companyName || 'Employer'}`
+        }
+        description={
+          confirmOfferAction
+            ? `${confirmOfferAction.offerTitle} • ${formatSalary(confirmOfferAction.offeredSalary)}${
+                confirmOfferAction.joiningDate ? ` • Joining ${confirmOfferAction.joiningDate}` : ''
+              }`
+            : ''
+        }
+        consequences={
+          confirmOfferAction?.responseType === 'accepted'
+            ? [
+                'Accepting this official offer finalizes your compensation and joining date.',
+                'Your application status will be updated to Hired and the recruiting team will be notified.',
+              ]
+            : [
+                'Declining this offer is permanent and cannot be undone from your portal.',
+                'The recruiting team will be notified that you declined this position.',
+              ]
+        }
+        confirmLabel={
+          confirmOfferAction?.responseType === 'accepted' ? 'Accept Official Offer' : 'Decline Offer'
+        }
+        cancelLabel="Review Later"
+        variant={confirmOfferAction?.responseType === 'accepted' ? 'success' : 'danger'}
+        loading={Boolean(respondingId)}
+        error={respondError}
+      >
+        {confirmOfferAction?.responseType === 'declined' && (
+          <div className="space-y-1.5">
+            <label htmlFor="offer-decline-reason" className="block text-xs font-semibold text-slate-700">
+              Decline Reason <span className="text-slate-400 font-normal">(optional, shared with HR)</span>
+            </label>
+            <textarea
+              id="offer-decline-reason"
+              rows={3}
+              maxLength={2000}
+              value={declineReason}
+              disabled={Boolean(respondingId)}
+              onChange={(e) => setDeclineReason(e.target.value)}
+              placeholder="e.g. Accepted another opportunity, compensation expectations, or relocation timing."
+              className="w-full p-2.5 text-xs bg-white border border-slate-200 rounded-xl focus:border-primary-400 focus:ring-2 focus:ring-primary-100 focus:outline-none resize-none"
+            />
+          </div>
+        )}
+      </ConfirmDialog>
     </div>
   );
 }

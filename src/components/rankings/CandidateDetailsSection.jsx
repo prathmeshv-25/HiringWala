@@ -212,30 +212,57 @@ export default function CandidateDetailsSection({ app, onClose }) {
             </div>
 
             {missingSkills.length > 0 || gaps.length > 0 ? (
-              <div className="space-y-1.5">
-                {missingSkills.map((item, idx) => (
-                  <div
-                    key={idx}
-                    className="p-2.5 rounded-xl bg-red-50/60 border border-red-200 text-xs flex items-start gap-2"
-                  >
-                    <XCircle className="w-3.5 h-3.5 text-red-500 shrink-0 mt-0.5" />
-                    <div>
-                      <span className="font-bold text-red-900">{item.skill}</span>
-                      {item.explanation && (
-                        <p className="text-[11px] text-red-700 mt-0.5">{item.explanation}</p>
+              <div className="space-y-2.5">
+                {missingSkills.length > 0 && (() => {
+                  const customNotes = missingSkills.filter(
+                    (item) => item.explanation && !/^no clear evidence of\b/i.test(item.explanation.trim())
+                  );
+                  return (
+                    <div className="p-3.5 rounded-xl bg-red-50/60 border border-red-200 space-y-2.5">
+                      <p className="text-[11px] font-medium text-red-800 flex items-center gap-1.5">
+                        <XCircle className="w-3.5 h-3.5 text-red-500 shrink-0" />
+                        <span>
+                          No clear evidence found in candidate profile or resume text for{' '}
+                          {missingSkills.length === 1 ? 'this skill' : `these ${missingSkills.length} skills`}:
+                        </span>
+                      </p>
+                      <div className="flex flex-wrap gap-1.5">
+                        {missingSkills.map((item, idx) => (
+                          <span
+                            key={idx}
+                            title={item.explanation || undefined}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white border border-red-200/80 text-red-900 text-xs font-semibold shadow-2xs"
+                          >
+                            <XCircle className="w-3 h-3 text-red-500 shrink-0" />
+                            <span>{item.skill}</span>
+                          </span>
+                        ))}
+                      </div>
+                      {customNotes.length > 0 && (
+                        <ul className="pt-2 border-t border-red-200/70 space-y-1 text-[11px] text-red-800">
+                          {customNotes.map((item, idx) => (
+                            <li key={idx}>
+                              <span className="font-bold">{item.skill}:</span> {item.explanation}
+                            </li>
+                          ))}
+                        </ul>
                       )}
                     </div>
+                  );
+                })()}
+                {gaps.length > 0 && (
+                  <div className="p-3.5 rounded-xl bg-amber-50/60 border border-amber-200 space-y-1.5">
+                    <div className="flex items-center gap-1.5 text-[11px] font-bold text-amber-900">
+                      <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                      <span>Additional Screening Notes</span>
+                    </div>
+                    <ul className="space-y-1 pl-5 list-disc text-[11px] text-amber-900 leading-relaxed">
+                      {gaps.map((gapText, idx) => (
+                        <li key={`gap-${idx}`}>{gapText}</li>
+                      ))}
+                    </ul>
                   </div>
-                ))}
-                {gaps.map((gapText, idx) => (
-                  <div
-                    key={`gap-${idx}`}
-                    className="p-2.5 rounded-xl bg-amber-50/60 border border-amber-200 text-xs flex items-start gap-2"
-                  >
-                    <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0 mt-0.5" />
-                    <span className="text-amber-900 text-[11px] leading-relaxed">{gapText}</span>
-                  </div>
-                ))}
+                )}
               </div>
             ) : (
               <p className="text-xs text-emerald-700 bg-emerald-50/60 p-2.5 rounded-xl border border-emerald-200 flex items-center gap-1.5">

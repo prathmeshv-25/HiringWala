@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useMemo } from 'react';
+import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import { apiFetch, getApiUrl } from '../../config/api';
@@ -12,7 +12,6 @@ import {
   Mail,
   Phone,
   MapPin,
-  GraduationCap,
   ExternalLink,
   Sparkles,
   RefreshCw,
@@ -21,9 +20,6 @@ import {
   Briefcase,
   Calendar,
   Award,
-  ArrowUpDown,
-  ArrowUp,
-  ArrowDown,
   Download,
   Clock,
   Send,
@@ -31,18 +27,14 @@ import {
   ChevronRight,
   ChevronLeft,
   ChevronDown,
-  UserCheck,
-  TrendingUp,
-  Layers,
   X
 } from 'lucide-react';
-import Card from '../../components/ui/Card';
 import Badge from '../../components/ui/Badge';
 import Button from '../../components/ui/Button';
 import Avatar from '../../components/ui/Avatar';
 import Header from '../../components/layout/Header';
-import EmptyState from '../../components/ui/EmptyState';
-import { formatSalary } from '../../utils/helpers';
+import ConfirmDialog from '../../components/ui/ConfirmDialog';
+import { formatSalary, getStatusConfig } from '../../utils/helpers';
 
 function formatAcademicInfo(cand) {
   if (!cand) return 'Academic info pending';
@@ -79,8 +71,10 @@ const STATUS_VARIANTS = {
 const ITEMS_PER_PAGE = 6;
 
 export default function HRCandidates() {
-  const { firebaseUser, user } = useAuth();
+  const { firebaseUser } = useAuth();
   const [searchParams] = useSearchParams();
+  const initialStatusParam = searchParams.get('status') || 'all';
+  const initialJobParam = searchParams.get('jobId') || 'all';
 
   const [candidates, setCandidates] = useState([]);
   const [jobs, setJobs] = useState([]);
@@ -89,8 +83,8 @@ export default function HRCandidates() {
 
   // Filters & Search
   const [searchQuery, setSearchQuery] = useState('');
-  const [selectedJobFilter, setSelectedJobFilter] = useState('all');
-  const [statusFilter, setStatusFilter] = useState('all');
+  const [selectedJobFilter, setSelectedJobFilter] = useState(initialJobParam);
+  const [statusFilter, setStatusFilter] = useState(initialStatusParam);
   const [skillFilter, setSkillFilter] = useState('');
   const [sortBy, setSortBy] = useState('default');
   const [currentPage, setCurrentPage] = useState(1);
@@ -102,6 +96,28 @@ export default function HRCandidates() {
   const [updatingStatus, setUpdatingStatus] = useState(false);
   const [isRescreening, setIsRescreening] = useState(false);
   const [actionSuccess, setActionSuccess] = useState('');
+  const [actionError, setActionError] = useState('');
+  const [pendingStageConfirm, setPendingStageConfirm] = useState(null);
+
+  const filterDropdownRef = useRef(null);
+  const detailPaneRef = useRef(null);
+
+  useEffect(() => {
+    const handleOutside = (e) => {
+      if (filterDropdownRef.current && !filterDropdownRef.current.contains(e.target)) {
+        setShowFilterDropdown(false);
+      }
+    };
+    const handleEsc = (e) => {
+      if (e.key === 'Escape') setShowFilterDropdown(false);
+    };
+    document.addEventListener('mousedown', handleOutside);
+    document.addEventListener('keydown', handleEsc);
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      document.removeEventListener('keydown', handleEsc);
+    };
+  }, []);
 
   // Fetch candidates and jobs
   const fetchData = useCallback(async () => {
@@ -131,7 +147,7 @@ export default function HRCandidates() {
           jobTitle: c.jobTitle || 'Role',
           jobId: c.jobId || '',
           location: c.location || 'India',
-          matchScore: c.matchScore || 85,
+          matchScore: c.matchScore ?? null,
           about: c.about || '',
           hasAvatar: Boolean(c.hasAvatar ?? (c.avatarUrl || c.avatar_url)),
           avatarUrl: c.avatarUrl || c.avatar_url || null,
@@ -139,8 +155,13 @@ export default function HRCandidates() {
           resumeUrl: c.resumeUrl || null,
           resumeId: c.resumeId || null,
           resumeFilename: c.resumeFilename || 'Candidate_Resume.pdf',
+          storageProvider: c.storageProvider || null,
           screening: c.screening || null,
           experienceHistory: c.experienceHistory || [],
+          projects: c.projects || [],
+          certifications: c.certifications || [],
+          manuallyEditedFields: c.manuallyEditedFields || [],
+          links: c.links || {},
           appliedDate: c.appliedDate || '',
           coverLetter: c.coverLetter || '',
           expectedCtc: c.expectedCtc || '',
@@ -169,11 +190,11 @@ export default function HRCandidates() {
     fetchData();
   }, [fetchData]);
 
-  // Handle pipeline status update
-  const handleUpdateStatus = async (candidate, newStatus) => {
+  const performStatusUpdate = async (candidate, newStatus) => {
     if (!candidate || !newStatus) return;
     setUpdatingStatus(true);
     setActionSuccess('');
+    setActionError('');
 
     try {
       const appId = candidate.applicationId || candidate.id;
@@ -191,14 +212,24 @@ export default function HRCandidates() {
       );
       setSelectedCandidate((prev) => (prev ? { ...prev, status: newStatus } : null));
 
-      const statusName = newStatus.replace('_', ' ').toUpperCase();
-      setActionSuccess(`Candidate ${candidate.name} status updated to ${statusName}.`);
+      const statusName = getStatusConfig(newStatus).label;
+      setActionSuccess(`Candidate ${candidate.name} moved to ${statusName}.`);
       setTimeout(() => setActionSuccess(''), 4000);
     } catch (err) {
-      alert(`Error updating application status: ${err.message}`);
+      setActionError(err.message || 'Unable to update candidate stage. Please try again.');
     } finally {
       setUpdatingStatus(false);
     }
+  };
+
+  // Handle pipeline status update (confirms high-impact terminal/offer transitions)
+  const handleUpdateStatus = (candidate, newStatus) => {
+    if (!candidate || !newStatus) return;
+    if (['rejected', 'hired', 'offered'].includes(newStatus)) {
+      setPendingStageConfirm({ candidate, newStatus });
+      return;
+    }
+    performStatusUpdate(candidate, newStatus);
   };
 
   // Handle real-time explainable AI re-screening
@@ -206,6 +237,7 @@ export default function HRCandidates() {
     if (!candidate || isRescreening) return;
     setIsRescreening(true);
     setActionSuccess('');
+    setActionError('');
 
     try {
       const appId = candidate.applicationId || candidate.id;
@@ -244,7 +276,7 @@ export default function HRCandidates() {
         setTimeout(() => setActionSuccess(''), 4000);
       }
     } catch (err) {
-      alert(`Screening re-evaluation notice: ${err.message}`);
+      setActionError(err.message || 'Unable to run AI screening right now.');
     } finally {
       setIsRescreening(false);
     }
@@ -342,7 +374,7 @@ export default function HRCandidates() {
       document.body.removeChild(a);
       window.URL.revokeObjectURL(objectUrl);
     } catch (err) {
-      console.error('Failed to download resume securely:', err);
+      setActionError(err.message || 'Unable to download candidate resume right now.');
     } finally {
       setDownloadingResume(false);
     }
@@ -350,33 +382,38 @@ export default function HRCandidates() {
 
   return (
     <div className="space-y-6 pb-12">
-      {/* ── Top Header with Title and "Post a Job" Action ── */}
-      <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
-        <div>
-          <h1 className="text-2xl font-extrabold text-slate-900 tracking-tight">
-            Applications & Candidates
-          </h1>
-          <p className="text-xs text-slate-500 mt-0.5">
-            Review applications, evaluate candidates and manage your hiring pipeline
-          </p>
-        </div>
+      <Header
+        title="Applications & Candidates"
+        subtitle="Review applicants, evaluate AI match breakdowns & manage pipeline stages"
+        actions={
+          <Link to="/hr/jobs/create" className="hidden sm:inline-flex">
+            <Button
+              size="sm"
+              icon={Plus}
+              className="bg-primary-600 hover:bg-primary-500 text-white font-bold shadow-md shadow-primary-600/20"
+            >
+              Post a Job
+            </Button>
+          </Link>
+        }
+      />
 
-        <Link to="/hr/jobs/create">
-          <Button
-            size="md"
-            icon={Plus}
-            className="bg-primary-600 hover:bg-primary-500 text-white font-bold shadow-md shadow-primary-600/20"
-          >
-            Post a Job
-          </Button>
-        </Link>
-      </div>
-
-      {/* Action Notification Alert */}
+      {/* Action Notification Alerts */}
       {actionSuccess && (
-        <div className="flex items-center gap-2 p-3.5 bg-emerald-50 border border-emerald-200 rounded-2xl text-emerald-800 text-xs font-semibold animate-fadeIn">
+        <div role="status" className="flex items-center gap-2 p-3.5 bg-emerald-50 border border-emerald-200 rounded-2xl text-emerald-800 text-xs font-semibold animate-fade-in">
           <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" />
           <span>{actionSuccess}</span>
+        </div>
+      )}
+      {actionError && (
+        <div role="alert" className="flex items-center justify-between gap-2 p-3.5 bg-red-50 border border-red-200 rounded-2xl text-red-800 text-xs font-semibold animate-fade-in">
+          <div className="flex items-center gap-2">
+            <AlertCircle className="h-4 w-4 text-red-600 shrink-0" />
+            <span>{actionError}</span>
+          </div>
+          <button type="button" onClick={() => setActionError('')} aria-label="Dismiss error" className="text-red-500 hover:text-red-800 cursor-pointer">
+            <X className="h-4 w-4" />
+          </button>
         </div>
       )}
 
@@ -390,13 +427,8 @@ export default function HRCandidates() {
               {totalApplications}
             </p>
           </div>
-          <div className="flex flex-col items-end gap-1.5">
-            <div className="w-10 h-10 rounded-2xl bg-indigo-50 text-indigo-600 flex items-center justify-center font-bold">
-              <Users className="h-5 w-5" />
-            </div>
-            <span className="text-[11px] font-bold text-emerald-600 flex items-center gap-0.5">
-              ↑ 12%
-            </span>
+          <div className="w-10 h-10 rounded-2xl bg-indigo-50 text-indigo-600 flex items-center justify-center font-bold">
+            <Users className="h-5 w-5" aria-hidden="true" />
           </div>
         </div>
 
@@ -408,13 +440,8 @@ export default function HRCandidates() {
               {shortlistedCount}
             </p>
           </div>
-          <div className="flex flex-col items-end gap-1.5">
-            <div className="w-10 h-10 rounded-2xl bg-blue-50 text-blue-600 flex items-center justify-center font-bold">
-              <Briefcase className="h-5 w-5" />
-            </div>
-            <span className="text-[11px] font-bold text-emerald-600 flex items-center gap-0.5">
-              ↑ 8%
-            </span>
+          <div className="w-10 h-10 rounded-2xl bg-blue-50 text-blue-600 flex items-center justify-center font-bold">
+            <Briefcase className="h-5 w-5" aria-hidden="true" />
           </div>
         </div>
 
@@ -426,13 +453,8 @@ export default function HRCandidates() {
               {interviewCount}
             </p>
           </div>
-          <div className="flex flex-col items-end gap-1.5">
-            <div className="w-10 h-10 rounded-2xl bg-emerald-50 text-emerald-600 flex items-center justify-center font-bold">
-              <Calendar className="h-5 w-5" />
-            </div>
-            <span className="text-[11px] font-bold text-emerald-600 flex items-center gap-0.5">
-              ↑ 15%
-            </span>
+          <div className="w-10 h-10 rounded-2xl bg-emerald-50 text-emerald-600 flex items-center justify-center font-bold">
+            <Calendar className="h-5 w-5" aria-hidden="true" />
           </div>
         </div>
 
@@ -444,31 +466,31 @@ export default function HRCandidates() {
               {offersCount}
             </p>
           </div>
-          <div className="flex flex-col items-end gap-1.5">
-            <div className="w-10 h-10 rounded-2xl bg-amber-50 text-amber-600 flex items-center justify-center font-bold">
-              <Award className="h-5 w-5" />
-            </div>
-            <span className="text-[11px] font-bold text-emerald-600 flex items-center gap-0.5">
-              ↑ 6%
-            </span>
+          <div className="w-10 h-10 rounded-2xl bg-amber-50 text-amber-600 flex items-center justify-center font-bold">
+            <Award className="h-5 w-5" aria-hidden="true" />
           </div>
         </div>
       </div>
 
       {/* ── Pipeline Filter Tabs ── */}
-      <div className="flex items-center gap-2 border-b border-slate-200 overflow-x-auto pb-1 text-xs">
+      <div role="tablist" aria-label="Pipeline stage filters" className="flex items-center gap-2 border-b border-slate-200 overflow-x-auto pb-1 text-xs">
         {[
           { key: 'all', label: `All Applications (${candidates.length})` },
           { key: 'applied', label: `Applied (${candidates.filter((c) => c.status === 'applied').length})` },
+          { key: 'under_review', label: `Under Review (${candidates.filter((c) => c.status === 'under_review').length})` },
           { key: 'shortlisted', label: `Shortlisted (${shortlistedCount})` },
           { key: 'interview', label: `Interview (${interviewCount})` },
           { key: 'offered', label: `Offered (${candidates.filter((c) => c.status === 'offered').length})` },
           { key: 'hired', label: `Hired (${candidates.filter((c) => c.status === 'hired').length})` },
+          { key: 'rejected', label: `Rejected (${candidates.filter((c) => c.status === 'rejected').length})` },
         ].map((tab) => {
           const isActive = statusFilter === tab.key;
           return (
             <button
               key={tab.key}
+              type="button"
+              role="tab"
+              aria-selected={isActive}
               onClick={() => {
                 setStatusFilter(tab.key);
                 setCurrentPage(1);
@@ -537,42 +559,67 @@ export default function HRCandidates() {
                   )}
                 </div>
 
-                <div className="relative">
+                <div className="relative" ref={filterDropdownRef}>
                   <button
+                    type="button"
                     onClick={() => setShowFilterDropdown(!showFilterDropdown)}
+                    aria-expanded={showFilterDropdown}
+                    aria-label="Filter and sort applications"
                     className={`flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-xl border transition-colors cursor-pointer ${
                       showFilterDropdown || selectedJobFilter !== 'all' || sortBy !== 'default' || skillFilter
                         ? 'bg-primary-50 border-primary-300 text-primary-700'
                         : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'
                     }`}
                   >
-                    <Filter className="h-3.5 w-3.5" />
+                    <Filter className="h-3.5 w-3.5" aria-hidden="true" />
                     <span>Filters</span>
-                    <ChevronDown className="h-3 w-3" />
+                    <ChevronDown className="h-3 w-3" aria-hidden="true" />
                   </button>
 
                   {/* Filter Popover Dropdown */}
                   {showFilterDropdown && (
-                    <div className="absolute right-0 top-full mt-2 w-72 bg-white border border-slate-200 rounded-2xl shadow-xl p-3.5 z-30 space-y-3 animate-in fade-in zoom-in-95 duration-100">
+                    <div className="absolute right-0 top-full mt-2 w-72 bg-white border border-slate-200 rounded-2xl shadow-xl p-3.5 z-40 space-y-3 animate-fade-in">
                       <div className="flex items-center justify-between pb-1 border-b border-slate-100">
                         <span className="text-[11px] font-bold text-slate-700 uppercase tracking-wider">
                           Filter Requisitions
                         </span>
                         <button
+                          type="button"
                           onClick={() => {
                             setSelectedJobFilter('all');
                             setSortBy('default');
                             setSkillFilter('');
+                            setCurrentPage(1);
                           }}
-                          className="text-[10px] text-primary-600 hover:underline font-bold"
+                          className="text-[10px] text-primary-600 hover:underline font-bold cursor-pointer"
                         >
                           Reset
                         </button>
                       </div>
 
                       <div className="space-y-1">
-                        <label className="text-[11px] font-bold text-slate-600 block">Job Position</label>
+                        <label htmlFor="hr-cands-skill-filter" className="text-[11px] font-bold text-slate-600 block">
+                          Required Skill
+                        </label>
+                        <input
+                          id="hr-cands-skill-filter"
+                          type="text"
+                          value={skillFilter}
+                          onChange={(e) => {
+                            setSkillFilter(e.target.value);
+                            setCurrentPage(1);
+                          }}
+                          placeholder="e.g. React, Python, PostgreSQL"
+                          className="w-full px-2.5 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:border-primary-400 focus:outline-none"
+                        />
+                      </div>
+
+                      <div className="space-y-1">
+                        <label htmlFor="hr-cands-job-filter" className="text-[11px] font-bold text-slate-600 block">
+                          Job Position
+                        </label>
                         <select
+                          id="hr-cands-job-filter"
                           value={selectedJobFilter}
                           onChange={(e) => {
                             setSelectedJobFilter(e.target.value);
@@ -590,18 +637,24 @@ export default function HRCandidates() {
                       </div>
 
                       <div className="space-y-1">
-                        <label className="text-[11px] font-bold text-slate-600 block">Sort By</label>
+                        <label htmlFor="hr-cands-sort-filter" className="text-[11px] font-bold text-slate-600 block">
+                          Sort By
+                        </label>
                         <select
+                          id="hr-cands-sort-filter"
                           value={sortBy}
-                          onChange={(e) => setSortBy(e.target.value)}
+                          onChange={(e) => {
+                            setSortBy(e.target.value);
+                            setCurrentPage(1);
+                          }}
                           className="w-full px-2.5 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:border-primary-400 focus:outline-none"
                         >
                           <option value="default">Default (Newest)</option>
-                          <option value="ai_desc">⚡ AI Match: High to Low</option>
+                          <option value="ai_desc">AI Match: High to Low</option>
                           <option value="ai_asc">AI Match: Low to High</option>
-                          <option value="exp_desc">💼 Experience: Most to Least</option>
+                          <option value="exp_desc">Experience: Most to Least</option>
                           <option value="exp_asc">Experience: Least to Most</option>
-                          <option value="location_asc">📍 Location: A to Z</option>
+                          <option value="location_asc">Location: A to Z</option>
                         </select>
                       </div>
                     </div>
@@ -613,26 +666,69 @@ export default function HRCandidates() {
             {/* Candidate List Cards */}
             <div className="space-y-2.5">
               {filteredCandidates.length === 0 ? (
-                <div className="p-8 bg-white rounded-3xl border border-slate-200 text-center space-y-2">
+                <div className="p-8 bg-white rounded-3xl border border-slate-200 text-center space-y-2.5">
                   <Users className="h-8 w-8 text-slate-400 mx-auto" />
                   <p className="text-xs font-bold text-slate-700">No applicants match criteria</p>
                   <p className="text-[11px] text-slate-400">Try adjusting your search query or status filter tab.</p>
+                  {(searchQuery || selectedJobFilter !== 'all' || statusFilter !== 'all' || skillFilter) && (
+                    <Button
+                      size="xs"
+                      variant="secondary"
+                      onClick={() => {
+                        setSearchQuery('');
+                        setSelectedJobFilter('all');
+                        setStatusFilter('all');
+                        setSkillFilter('');
+                        setSortBy('default');
+                        setCurrentPage(1);
+                      }}
+                    >
+                      Clear All Filters
+                    </Button>
+                  )}
                 </div>
               ) : (
                 paginatedCandidates.map((cand) => {
                   const isSelected = selectedCandidate?.applicationId === cand.applicationId;
                   return (
-                    <div
+                    <button
                       key={cand.applicationId}
-                      onClick={() => setSelectedCandidate(cand)}
-                      className={`p-3.5 rounded-2xl border transition-all cursor-pointer relative group flex items-center justify-between gap-3 ${
+                      type="button"
+                      onClick={() => {
+                        setSelectedCandidate(cand);
+                        if (!cand.isViewed && !cand.viewedAt && cand.applicationId) {
+                          apiFetch(`/api/applications/${cand.applicationId}/view`, { method: 'POST' }, firebaseUser)
+                            .then((res) => {
+                              if (res?.viewed || res?.viewed_at) {
+                                setCandidates((prev) =>
+                                  prev.map((c) =>
+                                    c.applicationId === cand.applicationId
+                                      ? { ...c, viewedAt: res.viewed_at, isViewed: true }
+                                      : c
+                                  )
+                                );
+                                setSelectedCandidate((prev) =>
+                                  prev && prev.applicationId === cand.applicationId
+                                    ? { ...prev, viewedAt: res.viewed_at, isViewed: true }
+                                    : prev
+                                );
+                              }
+                            })
+                            .catch(() => {});
+                        }
+                        if (typeof window !== 'undefined' && window.innerWidth < 1024) {
+                          setTimeout(() => {
+                            detailPaneRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                          }, 50);
+                        }
+                      }}
+                      className={`w-full text-left p-3.5 rounded-2xl border transition-all cursor-pointer relative group flex items-center justify-between gap-3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500 ${
                         isSelected
                           ? 'bg-primary-50/40 border-primary-500 shadow-sm ring-1 ring-primary-500/30'
                           : 'bg-white border-slate-200/90 hover:border-slate-300 hover:shadow-2xs'
                       }`}
                     >
                       <div className="flex items-center gap-3 min-w-0">
-                        {/* Radio selection indicator */}
                         <div
                           className={`w-4 h-4 rounded-full border flex items-center justify-center shrink-0 transition-all ${
                             isSelected
@@ -643,7 +739,6 @@ export default function HRCandidates() {
                           {isSelected && <div className="w-1.5 h-1.5 rounded-full bg-white" />}
                         </div>
 
-                        {/* Avatar */}
                         <Avatar
                           src={cand.avatarUrl}
                           refreshEndpoint={cand.candidateId ? `/api/recruiter/candidates/${cand.candidateId}/avatar-url` : undefined}
@@ -652,28 +747,26 @@ export default function HRCandidates() {
                           className="shrink-0"
                         />
 
-                        {/* Name & Job Title */}
                         <div className="min-w-0">
                           <div className="flex items-center gap-2">
                             <h4 className="text-xs font-bold text-slate-900 truncate">{cand.name}</h4>
                             <span className="text-[10px] font-bold text-primary-700 bg-primary-50 px-1.5 py-0.2 rounded border border-primary-200 shrink-0">
-                              ★ {cand.matchScore}% Match
+                              {cand.matchScore !== null && cand.matchScore !== undefined ? `★ ${Math.round(cand.matchScore)}%` : 'Pending'}
                             </span>
                           </div>
                           <p className="text-[11px] text-slate-500 truncate mt-0.5">{cand.jobTitle}</p>
                         </div>
                       </div>
 
-                      {/* Right: Status Pill & Applied time */}
                       <div className="flex flex-col items-end gap-1 shrink-0">
                         <Badge variant={STATUS_VARIANTS[cand.status] || 'default'} size="xs">
-                          {(cand.status || 'applied').replace('_', ' ')}
+                          {getStatusConfig(cand.status).label}
                         </Badge>
                         <span className="text-[10px] text-slate-400">
                           {cand.appliedDate ? `Applied ${cand.appliedDate.slice(5)}` : 'Recently'}
                         </span>
                       </div>
-                    </div>
+                    </button>
                   );
                 })
               )}
@@ -718,36 +811,38 @@ export default function HRCandidates() {
           {/* ══════════════════════════════════════════════════════════
               RIGHT PANE (COL 7): Detailed Candidate Review Dossier
               ══════════════════════════════════════════════════════════ */}
-          <div className="lg:col-span-7">
+          <div className="lg:col-span-7" ref={detailPaneRef}>
             {selectedCandidate ? (
-              <div className="bg-white rounded-3xl border border-slate-200 shadow-xs p-6 space-y-6">
+              <div className="bg-white rounded-3xl border border-slate-200 shadow-xs p-5 sm:p-6 space-y-6">
                 {/* ── Candidate Dossier Header ── */}
                 <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 border-b border-slate-100 pb-5">
-                  <div className="flex items-center gap-4">
+                  <div className="flex items-center gap-4 min-w-0">
                     <Avatar
                       src={selectedCandidate.avatarUrl}
                       refreshEndpoint={selectedCandidate.candidateId ? `/api/recruiter/candidates/${selectedCandidate.candidateId}/avatar-url` : undefined}
                       name={selectedCandidate.name}
                       size="lg"
-                      className="ring-4 ring-primary-50"
+                      className="ring-4 ring-primary-50 shrink-0"
                     />
-                    <div>
-                      <div className="flex items-center gap-2">
-                        <h2 className="text-lg font-bold text-slate-900">{selectedCandidate.name}</h2>
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <h2 className="text-lg font-bold text-slate-900 truncate">{selectedCandidate.name}</h2>
                         <span className="px-2 py-0.5 rounded-full bg-primary-50 text-primary-700 font-bold text-xs border border-primary-200/80">
-                          ★ {selectedCandidate.matchScore}% Match
+                          {selectedCandidate.matchScore !== null && selectedCandidate.matchScore !== undefined
+                            ? `★ ${Math.round(selectedCandidate.matchScore)}% Match`
+                            : 'Pending Screening'}
                         </span>
                       </div>
                       <p className="text-xs font-semibold text-primary-700 mt-0.5">
                         {selectedCandidate.jobTitle}
                       </p>
 
-                      <div className="flex flex-wrap items-center gap-3 text-xs text-slate-400 mt-1.5">
+                      <div className="flex flex-wrap items-center gap-3 text-xs text-slate-500 mt-1.5">
                         <span className="flex items-center gap-1">
                           <MapPin className="h-3 w-3" /> {selectedCandidate.location}
                         </span>
-                        <a href={`mailto:${selectedCandidate.email}`} className="flex items-center gap-1 hover:text-primary-600">
-                          <Mail className="h-3 w-3" /> {selectedCandidate.email}
+                        <a href={`mailto:${selectedCandidate.email}`} className="flex items-center gap-1 hover:text-primary-600 truncate max-w-[210px]">
+                          <Mail className="h-3 w-3 shrink-0" /> {selectedCandidate.email}
                         </a>
                         {selectedCandidate.phone && (
                           <span className="flex items-center gap-1">
@@ -773,6 +868,7 @@ export default function HRCandidates() {
                       </button>
                     ) : (
                       <button
+                        type="button"
                         disabled
                         className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-50 text-slate-400 text-xs font-medium border border-slate-200 cursor-not-allowed"
                       >
@@ -794,7 +890,7 @@ export default function HRCandidates() {
                       </Button>
                     )}
 
-                    <Link to="/hr/interviews">
+                    <Link to={`/hr/interviews?applicationId=${selectedCandidate.applicationId || selectedCandidate.id}`}>
                       <Button size="xs" variant="primary" icon={Calendar}>
                         Interview
                       </Button>
@@ -809,7 +905,11 @@ export default function HRCandidates() {
                 </div>
 
                 {/* ── Sub-Tabs Navigation (Overview | Resume | AI Evaluation | Activity) ── */}
-                <div className="flex items-center gap-2 border-b border-slate-100 pb-2 text-xs">
+                <div
+                  role="tablist"
+                  aria-label="Candidate detail tabs"
+                  className="flex items-center gap-1.5 sm:gap-2 border-b border-slate-100 pb-2 text-xs overflow-x-auto max-w-full"
+                >
                   {[
                     { id: 'overview', label: 'Overview', icon: Users },
                     { id: 'resume', label: 'Resume', icon: FileText },
@@ -821,14 +921,17 @@ export default function HRCandidates() {
                     return (
                       <button
                         key={tab.id}
+                        type="button"
+                        role="tab"
+                        aria-selected={isActive}
                         onClick={() => setDetailTab(tab.id)}
-                        className={`flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl font-bold transition-all cursor-pointer ${
+                        className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl font-bold transition-all whitespace-nowrap shrink-0 cursor-pointer ${
                           isActive
                             ? 'bg-slate-900 text-white shadow-xs'
                             : 'text-slate-500 hover:bg-slate-100 hover:text-slate-800'
                         }`}
                       >
-                        <Icon className="h-3.5 w-3.5" />
+                        <Icon className="h-3.5 w-3.5" aria-hidden="true" />
                         <span>{tab.label}</span>
                       </button>
                     );
@@ -914,43 +1017,51 @@ export default function HRCandidates() {
                                 fill="none"
                                 d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831"
                               />
-                              <path
-                                className="text-primary-600"
-                                strokeDasharray={`${Math.min(selectedCandidate.matchScore || 85, 100)}, 100`}
-                                strokeWidth="3.5"
-                                strokeLinecap="round"
-                                stroke="currentColor"
-                                fill="none"
-                                d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831"
-                              />
-                            </svg>
-                            <span className="absolute text-lg font-black text-slate-900 font-mono">
-                              {selectedCandidate.matchScore}%
+                            <path
+                              className="text-primary-600"
+                              strokeDasharray={`${Math.min(selectedCandidate.matchScore || 0, 100)}, 100`}
+                              strokeWidth="3.5"
+                              strokeLinecap="round"
+                              stroke="currentColor"
+                              fill="none"
+                              d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831"
+                            />
+                          </svg>
+                          <span className="absolute text-lg font-black text-slate-900 font-mono">
+                            {selectedCandidate.matchScore !== null && selectedCandidate.matchScore !== undefined
+                              ? `${Math.round(selectedCandidate.matchScore)}%`
+                              : '—'}
+                          </span>
+                        </div>
+
+                        {/* Dimensions breakdown */}
+                        <div className="space-y-1.5 text-xs flex-1">
+                          <div className="flex items-center justify-between text-[11px]">
+                            <span className="text-slate-600">Skills Match</span>
+                            <span className="font-bold text-slate-900">
+                              {selectedCandidate.screening?.skillsScore !== undefined && selectedCandidate.screening?.skillsScore !== null
+                                ? `${Math.round(selectedCandidate.screening.skillsScore)}%`
+                                : 'Pending'}
                             </span>
                           </div>
-
-                          {/* Dimensions breakdown */}
-                          <div className="space-y-1.5 text-xs flex-1">
-                            <div className="flex items-center justify-between text-[11px]">
-                              <span className="text-slate-600">✓ Skills Match</span>
-                              <span className="font-bold text-slate-900">
-                                {Math.round(selectedCandidate.screening?.skillsScore ?? 95)}%
-                              </span>
-                            </div>
-                            <div className="flex items-center justify-between text-[11px]">
-                              <span className="text-slate-600">✓ Experience Match</span>
-                              <span className="font-bold text-slate-900">
-                                {Math.round(selectedCandidate.screening?.experienceScore ?? 90)}%
-                              </span>
-                            </div>
-                            <div className="flex items-center justify-between text-[11px]">
-                              <span className="text-slate-600">✓ Role Fit</span>
-                              <span className="font-bold text-slate-900">
-                                {Math.round(selectedCandidate.screening?.semanticScore ?? 93)}%
-                              </span>
-                            </div>
+                          <div className="flex items-center justify-between text-[11px]">
+                            <span className="text-slate-600">Experience Match</span>
+                            <span className="font-bold text-slate-900">
+                              {selectedCandidate.screening?.experienceScore !== undefined && selectedCandidate.screening?.experienceScore !== null
+                                ? `${Math.round(selectedCandidate.screening.experienceScore)}%`
+                                : 'Pending'}
+                            </span>
+                          </div>
+                          <div className="flex items-center justify-between text-[11px]">
+                            <span className="text-slate-600">Role Fit</span>
+                            <span className="font-bold text-slate-900">
+                              {selectedCandidate.screening?.semanticScore !== undefined && selectedCandidate.screening?.semanticScore !== null
+                                ? `${Math.round(selectedCandidate.screening.semanticScore)}%`
+                                : 'Pending'}
+                            </span>
                           </div>
                         </div>
+                      </div>
 
                         <button
                           onClick={() => setDetailTab('ai')}
@@ -1005,17 +1116,18 @@ export default function HRCandidates() {
                           Quick Actions
                         </h4>
                         <div className="space-y-2">
-                          <Link to="/hr/interviews" className="block">
+                          <Link
+                            to={`/hr/interviews?applicationId=${selectedCandidate.applicationId || selectedCandidate.id}`}
+                            className="block"
+                          >
                             <Button size="xs" variant="outline" icon={Calendar} className="w-full justify-start text-xs">
                               Move to Interview
                             </Button>
                           </Link>
-                          <a href={`mailto:${selectedCandidate.email}`} className="block">
-                            <Button size="xs" variant="outline" icon={Send} className="w-full justify-start text-xs">
-                              Send Direct Message
-                            </Button>
-                          </a>
-                          <Link to={`/hr/candidates/${selectedCandidate.applicationId || selectedCandidate.id}`} className="block">
+                          <Link
+                            to={`/hr/candidates/${selectedCandidate.applicationId || selectedCandidate.id}`}
+                            className="block"
+                          >
                             <Button size="xs" variant="outline" icon={ExternalLink} className="w-full justify-start text-xs">
                               View Full Profile Dossier
                             </Button>
@@ -1274,6 +1386,31 @@ export default function HRCandidates() {
           </div>
         </div>
       )}
+
+      <ConfirmDialog
+        isOpen={Boolean(pendingStageConfirm)}
+        onClose={() => {
+          if (!updatingStatus) setPendingStageConfirm(null);
+        }}
+        onConfirm={async () => {
+          if (!pendingStageConfirm) return;
+          const { candidate: c, newStatus } = pendingStageConfirm;
+          setPendingStageConfirm(null);
+          await performStatusUpdate(c, newStatus);
+        }}
+        title={`Confirm Stage Change: ${pendingStageConfirm ? getStatusConfig(pendingStageConfirm.newStatus).label : ''}`}
+        description={
+          pendingStageConfirm
+            ? `Move ${pendingStageConfirm.candidate.name} (${pendingStageConfirm.candidate.jobTitle}) to "${getStatusConfig(pendingStageConfirm.newStatus).label}"?`
+            : ''
+        }
+        consequences={[
+          'This status update is saved in the recruitment audit log and immediately triggers a candidate notification.',
+        ]}
+        confirmLabel={`Confirm ${pendingStageConfirm ? getStatusConfig(pendingStageConfirm.newStatus).label : ''}`}
+        variant={pendingStageConfirm?.newStatus === 'rejected' ? 'danger' : 'primary'}
+        loading={updatingStatus}
+      />
     </div>
   );
 }

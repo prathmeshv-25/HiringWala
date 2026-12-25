@@ -9,6 +9,10 @@ from app.core.security import create_access_token, get_current_user
 from app.db.models.user import User
 from app.db.models.organization import Organization, OrganizationMembership, OrganizationInvitation
 from app.services.audit.audit_service import record_audit_log
+from app.services.notifications.notification_service import (
+    flush_notification_outbox,
+    notify_org_recruiters,
+)
 
 router = APIRouter(prefix="/invitations", tags=["Invitations"])
 
@@ -187,6 +191,20 @@ def accept_invitation(
         invitation.status = "accepted"
         invitation.accepted_at = now
 
+        outbox: list[dict] = []
+        notify_org_recruiters(
+            db=db,
+            org_id=org.id,
+            title="Team Invitation Accepted",
+            message=f"{current_user.full_name} joined {org.name} as {invitation.role.replace('_', ' ').title()}.",
+            notif_type="team_activity",
+            category="team_invitations",
+            link="/hr/settings",
+            outbox=outbox,
+            actor_user_id=current_user.id,
+            roles=("owner", "admin"),
+        )
+
         record_audit_log(
             db=db,
             action="invitation_accepted",
@@ -206,6 +224,8 @@ def accept_invitation(
     except Exception:
         db.rollback()
         raise
+
+    flush_notification_outbox(outbox)
 
     # Issue a fresh JWT token scoped to the newly joined organization
     new_token = create_access_token(

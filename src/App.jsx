@@ -15,6 +15,8 @@ import HRLogin          from './pages/HRLogin';
 import CandidateSignup  from './pages/CandidateSignup';
 import HRSignup         from './pages/HRSignup';
 import AcceptInvitation from './pages/auth/AcceptInvitation';
+import ForgotPassword   from './pages/auth/ForgotPassword';
+import ResetPassword    from './pages/auth/ResetPassword';
 
 // Candidate Pages
 import CandidateDashboard    from './pages/candidate/CandidateDashboard';
@@ -25,6 +27,7 @@ import CandidateApplications from './pages/candidate/CandidateApplications';
 import CandidateInterviews   from './pages/candidate/CandidateInterviews';
 import CandidateOffers       from './pages/candidate/CandidateOffers';
 import CandidateProfile      from './pages/candidate/CandidateProfile';
+import CandidateSettings     from './pages/candidate/CandidateSettings';
 
 // HR Pages
 import HRDashboard   from './pages/hr/HRDashboard';
@@ -72,11 +75,16 @@ export default function App() {
       <Route path="/" element={<LandingPage />} />
 
       {/* Auth pages — redirect away if already logged in */}
-      <Route path="/candidate/login"  element={<PublicOnlyRoute><CandidateLogin /></PublicOnlyRoute>} />
-      <Route path="/hr/login"         element={<PublicOnlyRoute><HRLogin /></PublicOnlyRoute>} />
-      <Route path="/candidate/signup" element={<PublicOnlyRoute><CandidateSignup /></PublicOnlyRoute>} />
-      <Route path="/hr/signup"        element={<PublicOnlyRoute><HRSignup /></PublicOnlyRoute>} />
-      <Route path="/invite/:token"    element={<AcceptInvitation />} />
+      <Route path="/candidate/login"           element={<PublicOnlyRoute><CandidateLogin /></PublicOnlyRoute>} />
+      <Route path="/hr/login"                  element={<PublicOnlyRoute><HRLogin /></PublicOnlyRoute>} />
+      <Route path="/candidate/signup"          element={<PublicOnlyRoute><CandidateSignup /></PublicOnlyRoute>} />
+      <Route path="/hr/signup"                 element={<PublicOnlyRoute><HRSignup /></PublicOnlyRoute>} />
+      <Route path="/candidate/forgot-password" element={<PublicOnlyRoute><ForgotPassword portal="candidate" /></PublicOnlyRoute>} />
+      <Route path="/hr/forgot-password"        element={<PublicOnlyRoute><ForgotPassword portal="hr" /></PublicOnlyRoute>} />
+      <Route path="/candidate/reset-password"  element={<ResetPassword portal="candidate" />} />
+      <Route path="/hr/reset-password"         element={<ResetPassword portal="hr" />} />
+      <Route path="/reset-password"            element={<ResetPassword />} />
+      <Route path="/invite/:token"             element={<AcceptInvitation />} />
 
       {/* ── Candidate Portal (role = 'candidate' required) ── */}
       <Route
@@ -96,6 +104,7 @@ export default function App() {
         <Route path="interviews"   element={<CandidateInterviews />} />
         <Route path="offers"       element={<CandidateOffers />} />
         <Route path="profile"      element={<CandidateProfile />} />
+        <Route path="settings"     element={<CandidateSettings />} />
       </Route>
 
       {/* ── Recruiter / HR Portal (role = 'hr' required) ── */}
@@ -113,6 +122,7 @@ export default function App() {
         <Route path="jobs"             element={<HRJobs />} />
         <Route path="jobs/create"      element={<HRCreateJob />} />
         <Route path="jobs/edit/:id"    element={<HRCreateJob />} />
+        <Route path="jobs/:id"         element={<HRCreateJob />} />
         <Route path="candidates"       element={<HRCandidates />} />
         <Route path="candidates/:id"   element={<HRCandidateDetail />} />
         <Route path="resume-processing" element={<Navigate to="/hr/candidates" replace />} />

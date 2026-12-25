@@ -1,9 +1,11 @@
 import { useState, useEffect, useCallback } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import { apiFetch } from '../../config/api';
+import { formatDateTime } from '../../utils/helpers';
 import {
-  Calendar, Clock, Video, UserCheck, Code2, Users, Building2,
-  CheckCircle2, Sparkles, RefreshCw, AlertCircle, Award, Star
+  Calendar, Clock, Video, Code2, Users, Building2,
+  RefreshCw, AlertCircle
 } from 'lucide-react';
 import Header from '../../components/layout/Header';
 import Card from '../../components/ui/Card';
@@ -13,6 +15,7 @@ import EmptyState from '../../components/ui/EmptyState';
 
 export default function CandidateInterviews() {
   const { firebaseUser } = useAuth();
+  const navigate = useNavigate();
 
   const [interviews, setInterviews] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -76,18 +79,15 @@ export default function CandidateInterviews() {
             icon={Calendar}
             title="No interview rounds scheduled yet"
             description="Submit your job applications and resume to get shortlisted for technical and HR interviews with hiring companies."
+            actionLabel="Explore Open Jobs"
+            onAction={() => navigate('/candidate/jobs')}
           />
         ) : (
           <div className="space-y-4">
             {interviews.map((item) => {
               const interviewId = item.id || item.interview_id;
               const isCompleted = item.status === 'completed' || item.interview_status === 'completed';
-              const dateStr = item.scheduled_at
-                ? new Date(item.scheduled_at).toLocaleString('en-IN', {
-                    dateStyle: 'medium',
-                    timeStyle: 'short',
-                  })
-                : 'Pending';
+              const dateStr = item.scheduled_at ? formatDateTime(item.scheduled_at) : 'Pending';
 
               return (
                 <Card
@@ -101,7 +101,7 @@ export default function CandidateInterviews() {
                 >
                   <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-6">
                     {/* Left Info */}
-                    <div className="space-y-2 min-w-0 max-w-md">
+                    <div className="space-y-2 min-w-0 max-w-xl">
                       <div className="flex items-center gap-2 flex-wrap">
                         <h3 className="font-bold text-slate-900 text-base">{item.job_title}</h3>
                         <Badge
@@ -115,15 +115,30 @@ export default function CandidateInterviews() {
 
                       <p className="text-xs text-slate-600 font-semibold">{item.round_name}</p>
 
-                      <p className="text-xs text-slate-500 flex items-center gap-1.5">
-                        <Building2 className="w-3.5 h-3.5 text-slate-400" />
-                        {item.company_name} • Interviewer: <strong>{item.interviewer_name || 'Hiring Manager'}</strong>
+                      <p className="text-xs text-slate-500 flex items-center gap-1.5 flex-wrap">
+                        <Building2 className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                        <span>{item.company_name}</span>
+                        <span>•</span>
+                        <span>Interviewer: <strong>{item.interviewer_name || 'Hiring Manager'}</strong></span>
                       </p>
 
-                      <div className="flex items-center gap-2 text-xs text-slate-600 font-mono pt-1">
-                        <Clock className="w-3.5 h-3.5 text-primary-500" />
-                        <span>{dateStr}</span>
+                      <div className="flex flex-wrap items-center gap-3 text-xs text-slate-600 pt-1">
+                        <span className="inline-flex items-center gap-1.5 font-mono">
+                          <Clock className="w-3.5 h-3.5 text-primary-500 shrink-0" />
+                          {dateStr}
+                        </span>
+                        {item.duration_minutes && (
+                          <span className="px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 text-[11px] font-semibold">
+                            {item.duration_minutes} min
+                          </span>
+                        )}
                       </div>
+
+                      {(item.notes || item.location_or_notes) && (
+                        <p className="text-xs text-slate-500 bg-slate-50 border border-slate-100 rounded-xl px-3 py-2">
+                          {item.notes || item.location_or_notes}
+                        </p>
+                      )}
                     </div>
 
                     {/* Status & Join Button */}

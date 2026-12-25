@@ -307,7 +307,8 @@ body {
 .animate-float-3 { animation: floatSlow3 4.8s ease-in-out infinite; }
 .animate-float-4 { animation: floatSlow4 5.5s ease-in-out infinite; }
 
-.animate-fade-in { animation: fadeIn 0.4s ease-out forwards; }
+.animate-fade-in,
+.animate-fadeIn { animation: fadeIn 0.4s ease-out forwards; }
 .animate-fade-in-up { animation: fadeInUp 0.5s ease-out forwards; }
 .animate-slide-in-right { animation: slideInRight 0.4s ease-out forwards; }
 .animate-slide-in-left { animation: slideInLeft 0.4s ease-out forwards; }
@@ -422,6 +423,38 @@ body {
 .tooltip:hover::after {
   opacity: 1;
   transform: translateX(-50%) scale(1);
+}
+
+/* ==============================
+   Reduced Motion Accessibility
+   ============================== */
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+
+  .animate-float-1,
+  .animate-float-2,
+  .animate-float-3,
+  .animate-float-4,
+  .animate-pulse-soft,
+  .animate-shimmer,
+  .animate-pulse,
+  .animate-bounce,
+  .animate-ping,
+  .stagger-children > * {
+    animation: none !important;
+    opacity: 1 !important;
+    transform: none !important;
+  }
+
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+  }
 }
 
 /* ==============================
