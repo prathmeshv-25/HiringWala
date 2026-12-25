@@ -6,6 +6,7 @@ import {
   RefreshCw, AlertCircle, AlertTriangle, CheckCircle2, Clock, Sparkles
 } from 'lucide-react';
 import { formatSalaryRange } from '../../utils/helpers';
+import { normalizeExperienceLevel } from '../../utils/jobNormalization';
 import Header from '../../components/layout/Header';
 import JobTable from '../../components/jobs/JobTable';
 import Button from '../../components/ui/Button';
@@ -61,14 +62,15 @@ export default function HRJobs() {
           workplaceType: j.workplace_type || 'Remote',
           jobType: j.employment_type || 'Full-Time',
           employmentType: j.employment_type || 'Full-time',
-          experienceLevel: j.experience_level || 'Mid Level',
+          experienceLevel: normalizeExperienceLevel(j.experience_level),
           status: j.status || 'Active',
           description: j.description || '',
           applicantsCount: j.applicants_count || 0,
           postedDate: j.created_at ? j.created_at.split('T')[0] : 'Recent',
           updatedDate: formatShortDate(j.updated_at || j.created_at),
           skillsRequired: j.skills_required ? j.skills_required.split(', ').filter(Boolean) : [],
-          salaryRange: formatSalaryRange(j.salary_min, j.salary_max),
+          salaryCurrency: j.salary_currency || 'INR',
+          salaryRange: formatSalaryRange(j.salary_min, j.salary_max, j.salary_currency || 'INR'),
         }));
         setJobs(formatted);
       } else {

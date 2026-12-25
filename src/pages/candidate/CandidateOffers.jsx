@@ -11,7 +11,7 @@ import Badge from '../../components/ui/Badge';
 import Button from '../../components/ui/Button';
 import ConfirmDialog from '../../components/ui/ConfirmDialog';
 import EmptyState from '../../components/ui/EmptyState';
-import { formatSalary } from '../../utils/helpers';
+import { formatSalary, formatDate } from '../../utils/helpers';
 
 export default function CandidateOffers() {
   const { firebaseUser } = useAuth();
@@ -161,12 +161,12 @@ export default function CandidateOffers() {
           <div className="space-y-6">
             {offers.map((offer) => {
               const offerId = offer.id || offer.offer_id;
-              const isAccepted = offer.status === 'accepted' || offer.offer_status === 'accepted';
-              const isDeclined =
-                offer.status === 'declined' ||
-                offer.offer_status === 'declined' ||
-                offer.status === 'rejected';
-              const isPending = !isAccepted && !isDeclined;
+              const offerStatus = String(offer.status || offer.offer_status || '').toLowerCase();
+              const isAccepted = offerStatus === 'accepted';
+              const isDeclined = offerStatus === 'declined' || offerStatus === 'rejected';
+              const isExpired = offerStatus === 'expired';
+              const isRevoked = offerStatus === 'revoked' || offerStatus === 'withdrawn';
+              const isPending = ['sent', 'released', 'pending'].includes(offerStatus);
 
               return (
                 <Card
@@ -175,8 +175,10 @@ export default function CandidateOffers() {
                   className={`transition-all border-2 ${
                     isAccepted
                       ? 'border-emerald-400 bg-gradient-to-r from-emerald-50/40 via-white to-white'
-                      : isDeclined
+                      : isDeclined || isRevoked
                       ? 'border-red-200 bg-slate-50'
+                      : isExpired
+                      ? 'border-slate-200 bg-slate-50'
                       : 'border-primary-200 shadow-xl'
                   }`}
                 >
@@ -197,13 +199,17 @@ export default function CandidateOffers() {
                       </div>
 
                       <Badge
-                        variant={isAccepted ? 'success' : isDeclined ? 'danger' : 'purple'}
+                        variant={isAccepted ? 'success' : (isDeclined || isRevoked) ? 'danger' : isExpired ? 'default' : 'purple'}
                         size="lg"
                       >
                         {isAccepted
                           ? 'Offer Accepted — Hired!'
                           : isDeclined
                           ? 'Offer Declined'
+                          : isExpired
+                          ? 'Offer Expired'
+                          : isRevoked
+                          ? 'Offer Withdrawn'
                           : 'Action Required — Review Offer'}
                       </Badge>
                     </div>
@@ -230,7 +236,7 @@ export default function CandidateOffers() {
                           Annual Compensation / CTC
                         </span>
                         <span className="text-lg font-extrabold text-emerald-700 font-mono mt-0.5 block">
-                          {formatSalary(offer.offered_salary || offer.salary)}
+                          {formatSalary(offer.offered_salary || offer.salary, offer.salary_currency || 'INR')}
                         </span>
                       </div>
 
@@ -239,7 +245,7 @@ export default function CandidateOffers() {
                           Joining Date
                         </span>
                         <span className="text-lg font-extrabold text-slate-900 font-mono mt-0.5 block">
-                          {offer.joining_date}
+                          {offer.joining_date ? formatDate(offer.joining_date) : 'TBD'}
                         </span>
                       </div>
                     </div>
@@ -247,7 +253,7 @@ export default function CandidateOffers() {
                     {/* Official Letter Text Preview */}
                     <div className="p-4 bg-slate-900 text-slate-200 rounded-2xl text-xs font-mono whitespace-pre-wrap leading-relaxed border border-slate-800">
                       {offer.offer_letter_text ||
-                        `OFFICIAL OFFER OF EMPLOYMENT\n\nDear Candidate,\n\nWe are delighted to extend an offer for ${offer.designation || offer.job_title} at ${offer.company_name}. Compensation: ${formatSalary(offer.offered_salary || offer.salary)}.\n\nWelcome!`}
+                        `OFFICIAL OFFER OF EMPLOYMENT\n\nDear Candidate,\n\nWe are delighted to extend an offer for ${offer.designation || offer.job_title} at ${offer.company_name}. Compensation: ${formatSalary(offer.offered_salary || offer.salary, offer.salary_currency || 'INR')}.\n\nWelcome!`}
                     </div>
 
                     {/* Actions for Pending Offer */}

@@ -22,7 +22,7 @@ export default function JobTable({
         return (
           <div>
             <Link
-              to={isDraft ? `/hr/jobs/edit/${row.id}` : `/hr/jobs/${row.id}`}
+              to={`/hr/jobs/edit/${row.id}`}
               className="font-bold text-slate-900 hover:text-primary-600 transition-colors block"
             >
               {row.title}
@@ -73,7 +73,7 @@ export default function JobTable({
               <Users className="h-3.5 w-3.5" />
               <span>{val || 0}</span>
             </div>
-            <Link to={`/hr/ai-matching?jobId=${row.id}`}>
+            <Link to={`/hr/rankings?jobId=${row.id}`}>
               <Button size="xs" variant="ai" icon={BrainCircuit}>
                 Screening
               </Button>
@@ -180,20 +180,22 @@ export default function JobTable({
             <Link to={`/hr/jobs/edit/${row.id}`}>
               <button
                 type="button"
+                aria-label={`${isDraft ? 'Edit draft' : 'Edit'} ${row.title}`}
                 className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors"
                 title={isDraft ? 'Edit Draft' : 'Edit Job'}
               >
-                <Edit className="h-4 w-4" />
+                <Edit className="h-4 w-4" aria-hidden="true" />
               </button>
             </Link>
 
             <button
               type="button"
               onClick={() => onDelete && onDelete(row)}
+              aria-label={`${isDraft ? 'Delete draft' : 'Delete'} ${row.title}`}
               className="p-1.5 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 transition-colors"
               title={isDraft ? 'Delete Draft' : 'Delete Job'}
             >
-              <Trash2 className="h-4 w-4" />
+              <Trash2 className="h-4 w-4" aria-hidden="true" />
             </button>
           </div>
         );

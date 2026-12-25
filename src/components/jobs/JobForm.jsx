@@ -5,6 +5,7 @@ import {
   ArrowLeft,
   Building2,
   Clock,
+  DollarSign,
   Eye,
   FileEdit,
   IndianRupee,
@@ -25,7 +26,15 @@ import Card from '../ui/Card';
 import Badge from '../ui/Badge';
 import Modal from '../ui/Modal';
 import ConfirmDialog from '../ui/ConfirmDialog';
-import { parseSalaryRange, formatSalaryRange } from '../../utils/helpers';
+import { formatSalaryRange, validateAndParseSalaryInput } from '../../utils/helpers';
+import {
+  adaptSalaryRangeForCurrencySwitch,
+  getExperienceMinYears,
+  getExperienceSelectOptions,
+  JOB_CURRENCY_OPTIONS,
+  normalizeExperienceLevel,
+  resolveJobCurrency,
+} from '../../utils/jobNormalization';
 
 function buildInitialFormState(initialData, registeredCompany) {
   return {
@@ -35,12 +44,17 @@ function buildInitialFormState(initialData, registeredCompany) {
     location: initialData?.location ?? 'Bengaluru',
     workplaceType: initialData?.workplaceType || 'Hybrid',
     jobType: initialData?.jobType || 'Full-Time',
-    experienceLevel: initialData?.experienceLevel || 'Mid Level (2-4 yrs)',
+    experienceLevel: normalizeExperienceLevel(initialData?.experienceLevel),
+    salaryCurrency: resolveJobCurrency(initialData),
     salaryRange: initialData?.salaryRange ?? '₹18 - ₹25 LPA',
     description: initialData?.description || '',
-    requirements: initialData?.requirements || ['', '', ''],
+    requirementsText: Array.isArray(initialData?.requirements)
+      ? initialData.requirements.filter(Boolean).join('\n')
+      : (initialData?.qualifications || ''),
     requiredSkills: initialData?.requiredSkills || ['React', 'Node.js', 'JavaScript'],
-    responsibilities: initialData?.responsibilities || ['', ''],
+    responsibilitiesText: Array.isArray(initialData?.responsibilities)
+      ? initialData.responsibilities.filter(Boolean).join('\n')
+      : (initialData?.responsibilities || ''),
     status: initialData?.status || 'Active',
   };
 }
@@ -98,14 +112,40 @@ export default function JobForm({ initialData, isEdit = false }) {
 
   const [newSkill, setNewSkill] = useState('');
 
-  const handleAddSkill = () => {
-    const trimmed = newSkill.trim();
-    if (trimmed && !formData.requiredSkills.includes(trimmed)) {
-      setFormData({
-        ...formData,
-        requiredSkills: [...formData.requiredSkills, trimmed],
+  const appendSkillsFromInput = (rawText) => {
+    const parts = String(rawText || '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (parts.length === 0) return;
+    setFormData((prev) => {
+      const existingLower = new Set(prev.requiredSkills.map((s) => s.toLowerCase()));
+      const next = [...prev.requiredSkills];
+      parts.forEach((p) => {
+        if (!existingLower.has(p.toLowerCase())) {
+          existingLower.add(p.toLowerCase());
+          next.push(p);
+        }
       });
-      setNewSkill('');
+      return { ...prev, requiredSkills: next };
+    });
+  };
+
+  const handleAddSkill = () => {
+    if (!newSkill.trim()) return;
+    appendSkillsFromInput(newSkill);
+    setNewSkill('');
+  };
+
+  const handleSkillInputChange = (e) => {
+    const val = e.target.value;
+    if (val.includes(',')) {
+      const segments = val.split(',');
+      const trailing = segments.pop() ?? '';
+      appendSkillsFromInput(segments.join(','));
+      setNewSkill(trailing.trimStart());
+    } else {
+      setNewSkill(val);
     }
   };
 
@@ -138,16 +178,21 @@ export default function JobForm({ initialData, isEdit = false }) {
       }
     }
 
+    const submitCurrency = resolveJobCurrency(formData);
+    const salaryValidation = validateAndParseSalaryInput(formData.salaryRange, submitCurrency, {
+      strictCurrency: true,
+    });
+    if (!salaryValidation.valid) {
+      setError(salaryValidation.error || 'Please enter a valid salary range.');
+      return;
+    }
+
     setSubmittingMode(targetStatus);
     const skillsString = formData.requiredSkills.join(', ');
-    const respString = Array.isArray(formData.responsibilities)
-      ? formData.responsibilities.filter(Boolean).join('\n')
-      : (formData.responsibilities || '');
-    const qualString = Array.isArray(formData.requirements)
-      ? formData.requirements.filter(Boolean).join('\n')
-      : (formData.requirements || '');
+    const respString = (formData.responsibilitiesText || '').trim();
+    const qualString = (formData.requirementsText || '').trim();
 
-    const { salaryMin, salaryMax } = parseSalaryRange(formData.salaryRange);
+    const { salaryMin, salaryMax } = salaryValidation;
 
     const backendPayload = {
       title: titleTrimmed,
@@ -155,8 +200,8 @@ export default function JobForm({ initialData, isEdit = false }) {
       location: locTrimmed || (targetStatus === 'Draft' ? null : 'Bengaluru'),
       workplaceType: formData.workplaceType || 'Hybrid',
       employmentType: formData.jobType || 'Full-time',
-      experienceLevel: formData.experienceLevel || 'Mid Level (2-4 yrs)',
-      experienceMin: 2.0,
+      experienceLevel: normalizeExperienceLevel(formData.experienceLevel),
+      experienceMin: getExperienceMinYears(formData.experienceLevel),
       educationRequirement: "Bachelor's Degree",
       description: descTrimmed,
       responsibilities: respString,
@@ -165,7 +210,7 @@ export default function JobForm({ initialData, isEdit = false }) {
       salaryMin,
       salaryMax,
       salaryRange: formData.salaryRange,
-      salaryCurrency: 'INR',
+      salaryCurrency: submitCurrency,
       status: targetStatus,
     };
 
@@ -212,13 +257,24 @@ export default function JobForm({ initialData, isEdit = false }) {
     }
   };
 
-  const parsedSalary = parseSalaryRange(formData.salaryRange);
-  const salaryPreview =
-    formData.salaryRange && formData.salaryRange.trim() && !/^competitive$/i.test(formData.salaryRange.trim())
-      ? (parsedSalary.salaryMin || parsedSalary.salaryMax
-          ? `Displays as: ${formatSalaryRange(parsedSalary.salaryMin, parsedSalary.salaryMax)}`
+  const effectiveSalaryCurrency = resolveJobCurrency(formData);
+  const salaryCheck = validateAndParseSalaryInput(formData.salaryRange, effectiveSalaryCurrency, {
+    strictCurrency: true,
+  });
+  const parsedSalary = salaryCheck;
+  const experienceOptions = getExperienceSelectOptions(formData.experienceLevel);
+  const currencyOptions = JOB_CURRENCY_OPTIONS.some((o) => o.value === effectiveSalaryCurrency)
+    ? JOB_CURRENCY_OPTIONS
+    : [...JOB_CURRENCY_OPTIONS, { value: effectiveSalaryCurrency, label: effectiveSalaryCurrency }];
+  const salaryPreview = !salaryCheck.valid
+    ? salaryCheck.error
+    : formData.salaryRange && formData.salaryRange.trim() && !/^(?:competitive|negotiable|tbd|—|-)$/i.test(formData.salaryRange.trim())
+      ? (parsedSalary.salaryMin != null || parsedSalary.salaryMax != null
+          ? `Displays as: ${formatSalaryRange(parsedSalary.salaryMin, parsedSalary.salaryMax, effectiveSalaryCurrency)}`
           : 'Displays as: Competitive')
-      : 'e.g. 18 - 25 LPA, 15 LPA, or Competitive';
+      : effectiveSalaryCurrency === 'USD'
+        ? 'e.g. $80k - $120k, $95,000, or Competitive'
+        : 'e.g. 12.25 - 18.5 LPA, 15 LPA, or Competitive';
 
   const isDraftRecord = (initialData?.status || '').toLowerCase() === 'draft';
   const showDraftButton = !isEdit || isDraftRecord;
@@ -335,9 +391,19 @@ export default function JobForm({ initialData, isEdit = false }) {
             label="Company Name"
             placeholder={registeredCompany || 'Your Registered Company'}
             icon={Building2}
-            value={formData.company}
-            onChange={(e) => setFormData({ ...formData, company: e.target.value })}
-            helperText={registeredCompany ? `Registered organization: ${registeredCompany}` : undefined}
+            value={registeredCompany || formData.company}
+            readOnly={Boolean(registeredCompany)}
+            onChange={(e) => {
+              if (!registeredCompany) {
+                setFormData({ ...formData, company: e.target.value });
+              }
+            }}
+            helperText={
+              registeredCompany
+                ? `Automatically linked to active workspace: ${registeredCompany}`
+                : undefined
+            }
+            className={registeredCompany ? 'bg-slate-50 text-slate-600 cursor-default' : ''}
             required
           />
         </div>
@@ -363,7 +429,7 @@ export default function JobForm({ initialData, isEdit = false }) {
           />
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
           <Input
             label="Location"
             placeholder="e.g. Bengaluru, KA"
@@ -373,17 +439,36 @@ export default function JobForm({ initialData, isEdit = false }) {
           />
           <Select
             label="Experience Level"
-            options={['Entry Level (0-1 yrs)', 'Mid Level (2-4 yrs)', 'Senior Level (5+ yrs)', 'Lead / Manager (8+ yrs)']}
+            options={experienceOptions}
             value={formData.experienceLevel}
             onChange={(e) => setFormData({ ...formData, experienceLevel: e.target.value })}
           />
+          <Select
+            label="Currency"
+            options={currencyOptions}
+            placeholder=""
+            value={effectiveSalaryCurrency}
+            onChange={(e) => {
+              const nextCurrency = e.target.value;
+              setFormData((prev) => ({
+                ...prev,
+                salaryCurrency: nextCurrency,
+                salaryRange: adaptSalaryRangeForCurrencySwitch(
+                  prev.salaryRange,
+                  prev.salaryCurrency,
+                  nextCurrency
+                ),
+              }));
+            }}
+          />
           <Input
-            label="Salary Range (LPA)"
-            placeholder="e.g. ₹18 - ₹25 LPA or 18 - 25"
-            icon={IndianRupee}
+            label={effectiveSalaryCurrency === 'USD' ? 'Salary Range (USD)' : 'Salary Range (LPA)'}
+            placeholder={effectiveSalaryCurrency === 'USD' ? 'e.g. $80k - $120k or $95,000' : 'e.g. ₹12.25 - ₹25 LPA or 18 - 25'}
+            icon={effectiveSalaryCurrency === 'USD' ? DollarSign : IndianRupee}
             value={formData.salaryRange}
             onChange={(e) => setFormData({ ...formData, salaryRange: e.target.value })}
-            helperText={salaryPreview}
+            error={!salaryCheck.valid ? salaryCheck.error : undefined}
+            helperText={salaryCheck.valid ? salaryPreview : undefined}
           />
         </div>
       </Card>
@@ -423,9 +508,12 @@ export default function JobForm({ initialData, isEdit = false }) {
 
           <div className="flex gap-2 max-w-md">
             <Input
-              placeholder="Add skill (e.g. TypeScript, GraphQL, AWS)"
+              placeholder="Add skills (comma-separated or Enter, e.g. TypeScript, AWS)"
               value={newSkill}
-              onChange={(e) => setNewSkill(e.target.value)}
+              onChange={handleSkillInputChange}
+              onBlur={() => {
+                if (newSkill.trim()) handleAddSkill();
+              }}
               onKeyDown={(e) => {
                 if (e.key === 'Enter') {
                   e.preventDefault();
@@ -446,7 +534,58 @@ export default function JobForm({ initialData, isEdit = false }) {
           value={formData.description}
           onChange={(e) => setFormData({ ...formData, description: e.target.value })}
         />
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <Textarea
+            label="Key Responsibilities (Optional, one per line)"
+            placeholder={"Design resilient backend APIs\nMentor junior engineers & lead architecture reviews"}
+            rows={4}
+            value={formData.responsibilitiesText}
+            onChange={(e) => setFormData({ ...formData, responsibilitiesText: e.target.value })}
+          />
+          <Textarea
+            label="Qualifications & Requirements (Optional, one per line)"
+            placeholder={"2+ years Python / FastAPI experience\nProduction PostgreSQL & cloud deployment experience"}
+            rows={4}
+            value={formData.requirementsText}
+            onChange={(e) => setFormData({ ...formData, requirementsText: e.target.value })}
+          />
+        </div>
       </Card>
+
+      {/* Bottom Sticky/Inline Form Footer */}
+      <div className="flex flex-wrap items-center justify-end gap-2.5 pt-2">
+        <Button type="button" variant="secondary" size="sm" onClick={handleRequestCancel} disabled={submitting}>
+          Cancel
+        </Button>
+        {showDraftButton && (
+          <Button
+            type="button"
+            variant="secondary"
+            size="sm"
+            icon={submittingMode === 'Draft' ? RefreshCw : Save}
+            disabled={submitting}
+            onClick={() => handleSaveJob('Draft')}
+          >
+            {submittingMode === 'Draft' ? 'Saving Draft…' : isDraftRecord ? 'Save Draft' : 'Save as Draft'}
+          </Button>
+        )}
+        <Button
+          type="submit"
+          variant="primary"
+          size="sm"
+          icon={submittingMode === 'Active' ? RefreshCw : Sparkles}
+          disabled={submitting}
+        >
+          {submittingMode === 'Active'
+            ? 'Publishing…'
+            : isDraftRecord
+            ? 'Publish Job'
+            : isEdit
+            ? 'Update Position'
+            : 'Publish Job Posting'}
+        </Button>
+      </div>
 
       {/* Draft Preview Modal */}
       <Modal
@@ -493,7 +632,7 @@ export default function JobForm({ initialData, isEdit = false }) {
             <Badge variant="default" size="sm">{formData.jobType || 'Full-Time'}</Badge>
             <Badge variant="teal" size="sm">
               {parsedSalary.salaryMin || parsedSalary.salaryMax
-                ? formatSalaryRange(parsedSalary.salaryMin, parsedSalary.salaryMax)
+                ? formatSalaryRange(parsedSalary.salaryMin, parsedSalary.salaryMax, effectiveSalaryCurrency)
                 : 'Competitive'}
             </Badge>
           </div>

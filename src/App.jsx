@@ -122,6 +122,7 @@ export default function App() {
         <Route path="jobs"             element={<HRJobs />} />
         <Route path="jobs/create"      element={<HRCreateJob />} />
         <Route path="jobs/edit/:id"    element={<HRCreateJob />} />
+        <Route path="jobs/:id"         element={<HRCreateJob />} />
         <Route path="candidates"       element={<HRCandidates />} />
         <Route path="candidates/:id"   element={<HRCandidateDetail />} />
         <Route path="resume-processing" element={<Navigate to="/hr/candidates" replace />} />

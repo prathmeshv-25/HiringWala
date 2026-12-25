@@ -141,7 +141,7 @@ export default function AcceptInvitation() {
       <div className="w-full max-w-lg">
         {/* Error State */}
         {(!invitation?.valid || error) && !acceptSuccess && (
-          <Card padding="lg" className="bg-slate-900/90 border-rose-500/30 text-slate-200 shadow-2xl backdrop-blur-md space-y-5">
+          <Card variant="dark" padding="lg" className="bg-slate-900/90 border-rose-500/30 text-slate-200 shadow-2xl backdrop-blur-md space-y-5">
             <div className="flex items-start gap-4">
               <div className="p-3 bg-rose-500/10 text-rose-400 rounded-2xl border border-rose-500/20 shrink-0">
                 <AlertCircle className="h-6 w-6" />
@@ -173,7 +173,7 @@ export default function AcceptInvitation() {
 
         {/* Success State */}
         {acceptSuccess && (
-          <Card padding="lg" className="bg-slate-900/90 border-emerald-500/30 text-white shadow-2xl backdrop-blur-md text-center space-y-4 animate-in fade-in">
+          <Card variant="dark" padding="lg" className="bg-slate-900/90 border-emerald-500/30 text-white shadow-2xl backdrop-blur-md text-center space-y-4 animate-in fade-in">
             <div className="w-14 h-14 bg-emerald-500/20 text-emerald-400 rounded-2xl flex items-center justify-center mx-auto border border-emerald-500/30 shadow-lg shadow-emerald-500/10">
               <CheckCircle2 className="h-8 w-8" />
             </div>
@@ -192,7 +192,7 @@ export default function AcceptInvitation() {
 
         {/* Active Valid Invitation */}
         {invitation?.valid && !acceptSuccess && (
-          <Card padding="lg" className="bg-slate-900/90 border-slate-700/80 shadow-2xl backdrop-blur-md space-y-6">
+          <Card variant="dark" padding="lg" className="bg-slate-900/90 border-slate-700/80 shadow-2xl backdrop-blur-md space-y-6">
             {/* Organization Info Card */}
             <div className="flex items-center gap-4 p-4 rounded-2xl bg-gradient-to-r from-slate-800/80 to-indigo-950/40 border border-slate-700/60">
               <div className="w-12 h-12 rounded-xl bg-teal-500/20 border border-teal-500/30 text-teal-300 flex items-center justify-center shrink-0">
@@ -260,6 +260,7 @@ export default function AcceptInvitation() {
                   </h4>
                   <div className="space-y-3">
                     <Input
+                  variant="dark"
                       label="Full Name"
                       value={fullName}
                       onChange={(e) => setFullName(e.target.value)}
@@ -267,6 +268,7 @@ export default function AcceptInvitation() {
                       required
                     />
                     <Input
+                  variant="dark"
                       label="Account Password"
                       type="password"
                       value={password}

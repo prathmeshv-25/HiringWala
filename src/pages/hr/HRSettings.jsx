@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { useAuth } from '../../context/AuthContext';
 import { apiFetch } from '../../config/api';
 import {
@@ -16,11 +16,26 @@ import Modal from '../../components/ui/Modal';
 import ConfirmDialog from '../../components/ui/ConfirmDialog';
 import AccountSecuritySection from '../../components/settings/AccountSecuritySection';
 import NotificationPreferencesSection from '../../components/settings/NotificationPreferencesSection';
+import {
+  buildDefaultWorkspaceSettings,
+  getNextSettingsTabOnKeyDown,
+  getSettingsTabDomIds,
+  normalizeWorkspaceSettings,
+  resolveWorkspaceSettingsForDisplay,
+} from '../../utils/hrSettingsUtils';
 
 export default function HRSettings() {
   const { user, activeOrgRole } = useAuth();
 
   const [activeTab, setActiveTab] = useState('pipeline'); // 'pipeline' | 'workspace' | 'team' | 'notifications' | 'security'
+  const tabButtonRefs = useRef({});
+  const handleTabKeyDown = useCallback((event, currentTab) => {
+    const nextTab = getNextSettingsTabOnKeyDown(currentTab, event.key);
+    if (!nextTab) return;
+    event.preventDefault();
+    setActiveTab(nextTab);
+    tabButtonRefs.current[nextTab]?.focus();
+  }, []);
   const [confirmTeamAction, setConfirmTeamAction] = useState(null);
   const [confirmTeamLoading, setConfirmTeamLoading] = useState(false);
   const [confirmTeamError, setConfirmTeamError] = useState('');
@@ -30,25 +45,9 @@ export default function HRSettings() {
   const [error, setError] = useState('');
 
   // Workspace & scoring settings
-  const [settings, setSettings] = useState({
-    workspaceName: user?.companyName || 'Recruitment Workspace',
-    companyWebsite: 'https://hiringwala.com',
-    industry: 'Software & Technology',
-    timezone: 'Asia/Kolkata (IST)',
-    currency: 'INR (₹)',
-    skillWeight: 40,
-    resumeWeight: 30,
-    interviewWeight: 30,
-    shortlistCutoff: 70,
-    autoAcknowledge: true,
-    emailNotifications: true,
-    offerAlerts: true,
-    weeklyDigest: false,
-    twoFactorRequired: false,
-    dataRetentionDays: '180',
-    aiEngineStatus: 'Active — Google Gemini 1.5 Pro & Sentence-BERT NLP',
-    databaseStatus: 'Operational — Multi-Tenant Architecture',
-  });
+  const [settings, setSettings] = useState(() => buildDefaultWorkspaceSettings(user));
+  const [hasServerSettings, setHasServerSettings] = useState(false);
+  const [dirtyFields, setDirtyFields] = useState(() => new Set());
 
   // Team & Invitations state
   const [teamMembers, setTeamMembers] = useState([]);
@@ -77,13 +76,18 @@ export default function HRSettings() {
     try {
       const res = await apiFetch('/api/recruiter/settings');
       if (res && res.success && res.data) {
-        setSettings(prev => ({ ...prev, ...res.data }));
+        setHasServerSettings(true);
+        setSettings((prev) => normalizeWorkspaceSettings(res.data, prev));
       }
     } catch (err) {
       const cached = localStorage.getItem('hiringwala_workspace_settings');
       if (cached) {
         try {
-          setSettings(JSON.parse(cached));
+          const parsedCache = JSON.parse(cached);
+          if (parsedCache?.workspaceName && parsedCache.workspaceName !== 'Recruitment Workspace') {
+            setHasServerSettings(true);
+          }
+          setSettings((prev) => normalizeWorkspaceSettings(parsedCache, prev));
         } catch (_) {}
       }
     } finally {
@@ -123,12 +127,33 @@ export default function HRSettings() {
     }
   }, [activeTab, loadTeamAndInvitations]);
 
+  const displaySettings = resolveWorkspaceSettingsForDisplay(settings, user, {
+    hasServerSettings,
+    dirtyFields,
+  });
+
   const handleChange = (field, val) => {
-    setSettings(prev => ({ ...prev, [field]: val }));
+    setDirtyFields((prev) => {
+      if (prev.has(field)) return prev;
+      const next = new Set(prev);
+      next.add(field);
+      return next;
+    });
+    setSettings((prev) => ({
+      ...prev,
+      [field]:
+        val === null || val === undefined
+          ? (typeof prev[field] === 'string' ? '' : val)
+          : val,
+    }));
   };
 
   const handleSave = async (e) => {
     if (e) e.preventDefault();
+    if (!isWeightValid) {
+      setError(`AI ranking weights must sum to 100% (currently ${totalWeights}%).`);
+      return;
+    }
     setSaving(true);
     setError('');
     setSaveSuccess(false);
@@ -136,16 +161,16 @@ export default function HRSettings() {
     try {
       await apiFetch('/api/recruiter/settings', {
         method: 'PATCH',
-        body: JSON.stringify(settings),
+        body: JSON.stringify(displaySettings),
       });
 
-      localStorage.setItem('hiringwala_workspace_settings', JSON.stringify(settings));
+      localStorage.setItem('hiringwala_workspace_settings', JSON.stringify(displaySettings));
+      setSettings(displaySettings);
+      setHasServerSettings(true);
       setSaveSuccess(true);
       setTimeout(() => setSaveSuccess(false), 3500);
     } catch (err) {
-      localStorage.setItem('hiringwala_workspace_settings', JSON.stringify(settings));
-      setSaveSuccess(true);
-      setTimeout(() => setSaveSuccess(false), 3500);
+      setError(err.message || 'Unable to save workspace settings. Verify Owner/Admin permissions.');
     } finally {
       setSaving(false);
     }
@@ -274,7 +299,7 @@ export default function HRSettings() {
     }
   };
 
-  const totalWeights = Number(settings.skillWeight) + Number(settings.resumeWeight) + Number(settings.interviewWeight);
+  const totalWeights = Number(displaySettings.skillWeight) + Number(displaySettings.resumeWeight) + Number(displaySettings.interviewWeight);
   const isWeightValid = totalWeights === 100;
   const isOwnerOrAdmin = activeOrgRole === 'owner' || activeOrgRole === 'admin' || user?.org_role === 'owner' || user?.org_role === 'admin';
 
@@ -312,70 +337,105 @@ export default function HRSettings() {
       )}
 
       {/* Tab Navigation */}
-      <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 pb-2">
+      <div role="tablist" aria-label="Workspace settings sections" className="flex flex-wrap items-center gap-2 border-b border-slate-200 pb-2">
         <button
+          id={getSettingsTabDomIds('pipeline').tabDomId}
+          ref={(el) => { tabButtonRefs.current.pipeline = el; }}
           type="button"
+          role="tab"
+          aria-selected={activeTab === 'pipeline'}
+          aria-controls={getSettingsTabDomIds('pipeline').panelDomId}
+          tabIndex={activeTab === 'pipeline' ? 0 : -1}
           onClick={() => setActiveTab('pipeline')}
-          className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+          onKeyDown={(e) => handleTabKeyDown(e, 'pipeline')}
+          className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500 ${
             activeTab === 'pipeline'
               ? 'bg-primary-600 text-white shadow-md shadow-primary-500/20'
               : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
           }`}
         >
-          <BrainCircuit className="h-3.5 w-3.5" />
-          <span>AI Scoring & Pipeline</span>
+          <BrainCircuit className="h-3.5 w-3.5" aria-hidden="true" />
+          <span>AI Scoring &amp; Pipeline</span>
         </button>
 
         <button
+          id={getSettingsTabDomIds('workspace').tabDomId}
+          ref={(el) => { tabButtonRefs.current.workspace = el; }}
           type="button"
+          role="tab"
+          aria-selected={activeTab === 'workspace'}
+          aria-controls={getSettingsTabDomIds('workspace').panelDomId}
+          tabIndex={activeTab === 'workspace' ? 0 : -1}
           onClick={() => setActiveTab('workspace')}
-          className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+          onKeyDown={(e) => handleTabKeyDown(e, 'workspace')}
+          className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500 ${
             activeTab === 'workspace'
               ? 'bg-primary-600 text-white shadow-md shadow-primary-500/20'
               : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
           }`}
         >
-          <Building2 className="h-3.5 w-3.5" />
+          <Building2 className="h-3.5 w-3.5" aria-hidden="true" />
           <span>Workspace Profile</span>
         </button>
 
         <button
+          id={getSettingsTabDomIds('team').tabDomId}
+          ref={(el) => { tabButtonRefs.current.team = el; }}
           type="button"
+          role="tab"
+          aria-selected={activeTab === 'team'}
+          aria-controls={getSettingsTabDomIds('team').panelDomId}
+          tabIndex={activeTab === 'team' ? 0 : -1}
           onClick={() => setActiveTab('team')}
-          className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer relative ${
+          onKeyDown={(e) => handleTabKeyDown(e, 'team')}
+          className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer relative focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500 ${
             activeTab === 'team'
               ? 'bg-primary-600 text-white shadow-md shadow-primary-500/20'
               : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
           }`}
         >
-          <Users className="h-3.5 w-3.5" />
-          <span>Team Members & Invitations</span>
+          <Users className="h-3.5 w-3.5" aria-hidden="true" />
+          <span>Team Members &amp; Invitations</span>
         </button>
 
         <button
+          id={getSettingsTabDomIds('notifications').tabDomId}
+          ref={(el) => { tabButtonRefs.current.notifications = el; }}
           type="button"
+          role="tab"
+          aria-selected={activeTab === 'notifications'}
+          aria-controls={getSettingsTabDomIds('notifications').panelDomId}
+          tabIndex={activeTab === 'notifications' ? 0 : -1}
           onClick={() => setActiveTab('notifications')}
-          className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+          onKeyDown={(e) => handleTabKeyDown(e, 'notifications')}
+          className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500 ${
             activeTab === 'notifications'
               ? 'bg-primary-600 text-white shadow-md shadow-primary-500/20'
               : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
           }`}
         >
-          <Bell className="h-3.5 w-3.5" />
+          <Bell className="h-3.5 w-3.5" aria-hidden="true" />
           <span>Notifications</span>
         </button>
 
         <button
+          id={getSettingsTabDomIds('security').tabDomId}
+          ref={(el) => { tabButtonRefs.current.security = el; }}
           type="button"
+          role="tab"
+          aria-selected={activeTab === 'security'}
+          aria-controls={getSettingsTabDomIds('security').panelDomId}
+          tabIndex={activeTab === 'security' ? 0 : -1}
           onClick={() => setActiveTab('security')}
-          className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+          onKeyDown={(e) => handleTabKeyDown(e, 'security')}
+          className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500 ${
             activeTab === 'security'
               ? 'bg-primary-600 text-white shadow-md shadow-primary-500/20'
               : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
           }`}
         >
-          <ShieldCheck className="h-3.5 w-3.5" />
-          <span>Security & Sessions</span>
+          <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
+          <span>Security &amp; Sessions</span>
         </button>
       </div>
 
@@ -387,7 +447,7 @@ export default function HRSettings() {
             <div className="flex flex-col md:flex-row md:items-center justify-between gap-6">
               <div className="space-y-2">
                 <div className="flex items-center gap-2">
-                  <h2 className="text-xl font-bold tracking-tight text-white">{settings.workspaceName}</h2>
+                  <h2 className="text-xl font-bold tracking-tight text-white">{displaySettings.workspaceName}</h2>
                   <Badge variant="teal" size="sm" className="font-mono uppercase">
                     {user?.org_role || 'Enterprise'} Tier
                   </Badge>
@@ -411,7 +471,13 @@ export default function HRSettings() {
           </Card>
 
           {activeTab === 'pipeline' && (
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+            <div
+              id={getSettingsTabDomIds('pipeline').panelDomId}
+              role="tabpanel"
+              aria-labelledby={getSettingsTabDomIds('pipeline').tabDomId}
+              tabIndex={0}
+              className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start focus:outline-none"
+            >
               <div className="lg:col-span-7 space-y-6">
                 {/* 1. AI Scoring Engine Weights */}
                 <Card padding="lg" className="space-y-5">
@@ -433,14 +499,14 @@ export default function HRSettings() {
                     <div className="space-y-1.5 bg-slate-50 p-3.5 rounded-xl border border-slate-100">
                       <div className="flex justify-between items-center text-xs">
                         <span className="font-bold text-slate-800">1. Required Technical Skill Match</span>
-                        <span className="font-black text-primary-600 font-mono">{settings.skillWeight}%</span>
+                        <span className="font-black text-primary-600 font-mono">{displaySettings.skillWeight}%</span>
                       </div>
                       <input
                         type="range"
                         min="10"
                         max="70"
                         step="5"
-                        value={settings.skillWeight}
+                        value={displaySettings.skillWeight}
                         onChange={(e) => handleChange('skillWeight', Number(e.target.value))}
                         className="w-full accent-primary-600 cursor-pointer"
                       />
@@ -449,14 +515,14 @@ export default function HRSettings() {
                     <div className="space-y-1.5 bg-slate-50 p-3.5 rounded-xl border border-slate-100">
                       <div className="flex justify-between items-center text-xs">
                         <span className="font-bold text-slate-800">2. Resume Relevance & Experience Score</span>
-                        <span className="font-black text-indigo-600 font-mono">{settings.resumeWeight}%</span>
+                        <span className="font-black text-indigo-600 font-mono">{displaySettings.resumeWeight}%</span>
                       </div>
                       <input
                         type="range"
                         min="10"
                         max="60"
                         step="5"
-                        value={settings.resumeWeight}
+                        value={displaySettings.resumeWeight}
                         onChange={(e) => handleChange('resumeWeight', Number(e.target.value))}
                         className="w-full accent-indigo-600 cursor-pointer"
                       />
@@ -465,14 +531,14 @@ export default function HRSettings() {
                     <div className="space-y-1.5 bg-slate-50 p-3.5 rounded-xl border border-slate-100">
                       <div className="flex justify-between items-center text-xs">
                         <span className="font-bold text-slate-800">3. Interview Evaluator Rating</span>
-                        <span className="font-black text-emerald-600 font-mono">{settings.interviewWeight}%</span>
+                        <span className="font-black text-emerald-600 font-mono">{displaySettings.interviewWeight}%</span>
                       </div>
                       <input
                         type="range"
                         min="10"
                         max="60"
                         step="5"
-                        value={settings.interviewWeight}
+                        value={displaySettings.interviewWeight}
                         onChange={(e) => handleChange('interviewWeight', Number(e.target.value))}
                         className="w-full accent-emerald-600 cursor-pointer"
                       />
@@ -481,14 +547,14 @@ export default function HRSettings() {
                     <div className="space-y-1.5 bg-amber-50/60 p-3.5 rounded-xl border border-amber-200/60">
                       <div className="flex justify-between items-center text-xs">
                         <span className="font-bold text-amber-900">Minimum Shortlist Cutoff Threshold</span>
-                        <span className="font-black text-amber-700 font-mono">{settings.shortlistCutoff}%</span>
+                        <span className="font-black text-amber-700 font-mono">{displaySettings.shortlistCutoff}%</span>
                       </div>
                       <input
                         type="range"
                         min="50"
                         max="90"
                         step="5"
-                        value={settings.shortlistCutoff}
+                        value={displaySettings.shortlistCutoff}
                         onChange={(e) => handleChange('shortlistCutoff', Number(e.target.value))}
                         className="w-full accent-amber-600 cursor-pointer"
                       />
@@ -512,14 +578,14 @@ export default function HRSettings() {
                       <span className="text-[10px] text-slate-400 uppercase tracking-wider font-semibold">AI Evaluation Pipeline</span>
                       <p className="font-mono text-[11px] text-teal-300 flex items-center gap-1.5">
                         <Sparkles className="h-3 w-3" />
-                        Google Gemini 1.5 Pro + Sentence-BERT
+                        3-Layer Semantic &amp; Skill Matching Active
                       </p>
                     </div>
                     <div className="p-2.5 rounded-xl bg-white/5 border border-white/10 space-y-1">
-                      <span className="text-[10px] text-slate-400 uppercase tracking-wider font-semibold">Multi-Tenant Persistence</span>
+                      <span className="text-[10px] text-slate-400 uppercase tracking-wider font-semibold">Workspace Governance</span>
                       <p className="font-mono text-[11px] text-teal-300 flex items-center gap-1.5">
                         <Database className="h-3 w-3" />
-                        Alembic PostgreSQL & SQLite Database
+                        Tenant-Isolated Records &amp; Audit Logging
                       </p>
                     </div>
                   </div>
@@ -529,7 +595,13 @@ export default function HRSettings() {
           )}
 
           {activeTab === 'workspace' && (
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+            <div
+              id={getSettingsTabDomIds('workspace').panelDomId}
+              role="tabpanel"
+              aria-labelledby={getSettingsTabDomIds('workspace').tabDomId}
+              tabIndex={0}
+              className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start focus:outline-none"
+            >
               <div className="lg:col-span-7 space-y-6">
                 <Card padding="lg" className="space-y-4">
                   <div className="flex items-center gap-2.5 border-b border-slate-100 pb-3">
@@ -540,13 +612,13 @@ export default function HRSettings() {
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                     <Input
                       label="Workspace / Company Name"
-                      value={settings.workspaceName}
+                      value={displaySettings.workspaceName ?? ''}
                       onChange={(e) => handleChange('workspaceName', e.target.value)}
                       placeholder="Acme Technologies"
                     />
                     <Input
                       label="Company Website"
-                      value={settings.companyWebsite}
+                      value={displaySettings.companyWebsite ?? ''}
                       onChange={(e) => handleChange('companyWebsite', e.target.value)}
                       placeholder="https://example.com"
                     />
@@ -564,7 +636,7 @@ export default function HRSettings() {
                     <label className="flex items-start gap-3 p-3 bg-slate-50 hover:bg-slate-100/70 rounded-xl cursor-pointer transition-colors border border-slate-100">
                       <input
                         type="checkbox"
-                        checked={settings.autoAcknowledge}
+                        checked={displaySettings.autoAcknowledge}
                         onChange={(e) => handleChange('autoAcknowledge', e.target.checked)}
                         className="mt-0.5 rounded text-primary-600 focus:ring-primary-500 h-4 w-4"
                       />
@@ -581,9 +653,15 @@ export default function HRSettings() {
         </>
       )}
 
-      {/* ── TAB 3: TEAM MEMBERS & INVITATIONS (PHASE 4) ──────── */}
+      {/* ── TAB 3: TEAM MEMBERS & INVITATIONS ──────────────── */}
       {activeTab === 'team' && (
-        <div className="space-y-6 animate-in fade-in">
+        <div
+          id={getSettingsTabDomIds('team').panelDomId}
+          role="tabpanel"
+          aria-labelledby={getSettingsTabDomIds('team').tabDomId}
+          tabIndex={0}
+          className="space-y-6 animate-in fade-in focus:outline-none"
+        >
           {teamSuccess && (
             <div className="flex items-center gap-3 p-4 bg-emerald-50 border border-emerald-200 rounded-2xl text-emerald-800 text-xs font-semibold">
               <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" />
@@ -933,14 +1011,26 @@ export default function HRSettings() {
 
       {/* ── TAB 4: NOTIFICATION PREFERENCES ────────────────── */}
       {activeTab === 'notifications' && (
-        <div className="animate-in fade-in">
+        <div
+          id={getSettingsTabDomIds('notifications').panelDomId}
+          role="tabpanel"
+          aria-labelledby={getSettingsTabDomIds('notifications').tabDomId}
+          tabIndex={0}
+          className="animate-in fade-in focus:outline-none"
+        >
           <NotificationPreferencesSection />
         </div>
       )}
 
       {/* ── TAB 5: SECURITY & SESSIONS ─────────────────────── */}
       {activeTab === 'security' && (
-        <div className="animate-in fade-in">
+        <div
+          id={getSettingsTabDomIds('security').panelDomId}
+          role="tabpanel"
+          aria-labelledby={getSettingsTabDomIds('security').tabDomId}
+          tabIndex={0}
+          className="animate-in fade-in focus:outline-none"
+        >
           <AccountSecuritySection portal="hr" />
         </div>
       )}

@@ -151,6 +151,7 @@ _NOTIF_TYPE_CATEGORY_MAP: dict[str, str] = {
     "shortlist": "shortlist_rejection",
     "shortlist_rejection": "shortlist_rejection",
     "application_status": "application_status",
+    "application_viewed": "application_status",
     "interview_invite": "interview_invites",
     "interview_scheduled": "interview_invites",
     "interview_activity": "interview_activity",

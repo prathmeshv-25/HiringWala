@@ -4,6 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
+from app.core.datetime_utils import ensure_utc, to_utc_iso
 from app.core.security import get_current_recruiter_membership, get_current_user
 from app.db.models.application import Application
 from app.db.models.interview import Interview, InterviewEvaluation
@@ -49,8 +50,8 @@ def interview_to_dict(iv: Interview) -> dict:
         "roundName": iv.round_name,
         "round_type": iv.round_type,
         "roundType": iv.round_type,
-        "scheduled_at": iv.scheduled_at.isoformat() if iv.scheduled_at else "",
-        "scheduledAt": iv.scheduled_at.isoformat() if iv.scheduled_at else "",
+        "scheduled_at": to_utc_iso(iv.scheduled_at),
+        "scheduledAt": to_utc_iso(iv.scheduled_at),
         "duration_minutes": iv.duration_minutes,
         "durationMinutes": iv.duration_minutes,
         "meeting_link": iv.meeting_link,
@@ -60,7 +61,7 @@ def interview_to_dict(iv: Interview) -> dict:
         "status": iv.status,
         "interview_status": iv.status,
         "notes": iv.notes,
-        "created_at": iv.created_at.isoformat() if iv.created_at else "",
+        "created_at": to_utc_iso(iv.created_at),
     }
 
 
@@ -159,9 +160,9 @@ async def schedule_interview(
             scheduled_by_user_id=user.id,
             round_name=req.roundName,
             round_type=req.roundType,
-            scheduled_at=req.scheduledAt,
+            scheduled_at=ensure_utc(req.scheduledAt),
             duration_minutes=req.durationMinutes,
-            meeting_link=req.meetingLink or "https://meet.google.com/hiringwala-interview",
+            meeting_link=req.meetingLink or None,
             interviewer_name=req.interviewerName or user.full_name,
             status="scheduled",
             notes=req.notes,
@@ -177,7 +178,7 @@ async def schedule_interview(
             db=db,
             user_id=app.candidate_id,
             title="Interview Scheduled! 📅",
-            message=f"You have been invited to a {req.roundName} for {job_title} on {req.scheduledAt.strftime('%b %d at %I:%M %p')}.",
+            message=f"You have been invited to a {req.roundName} for {job_title} on {ensure_utc(req.scheduledAt).strftime('%b %d at %I:%M %p UTC')}.",
             notif_type="interview_invite",
             category="interview_invites",
             link="/candidate/interviews",
@@ -230,7 +231,7 @@ async def schedule_interview(
         data={
             "round_name": req.roundName,
             "round_type": req.roundType,
-            "scheduled_at": req.scheduledAt.isoformat(),
+            "scheduled_at": to_utc_iso(ensure_utc(req.scheduledAt)),
             "meeting_link": iv.meeting_link,
         },
     )

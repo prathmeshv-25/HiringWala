@@ -1,16 +1,18 @@
 import { useState, useEffect } from 'react';
-import { useParams, Link, useNavigate } from 'react-router-dom';
+import { useParams, Link, useNavigate, useLocation } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import { apiFetch } from '../../config/api';
 import {
   Building2,
   MapPin,
   IndianRupee,
+  DollarSign,
   Briefcase,
   Clock,
   Sparkles,
   ArrowLeft,
   CheckCircle2,
+  Check,
   Send,
   BrainCircuit,
   Share2,
@@ -24,12 +26,13 @@ import Button from '../../components/ui/Button';
 import ProgressRing from '../../components/ui/ProgressRing';
 import EmptyState from '../../components/ui/EmptyState';
 import CompanyLogo from '../../components/ui/CompanyLogo';
-import { formatSalaryRange } from '../../utils/helpers';
+import { formatSalaryRange, getStatusConfig } from '../../utils/helpers';
 import { resolveJobCompanyLogoUrl } from '../../utils/companyBranding';
 
 export default function CandidateJobDetail() {
   const { id } = useParams();
   const navigate = useNavigate();
+  const location = useLocation();
   const { user } = useAuth();
 
   const [job, setJob] = useState(null);
@@ -37,6 +40,7 @@ export default function CandidateJobDetail() {
   const [error, setError] = useState('');
   const [existingApp, setExistingApp] = useState(null);
   const [candidateProfile, setCandidateProfile] = useState(null);
+  const [copied, setCopied] = useState(false);
 
   useEffect(() => {
     let isMounted = true;
@@ -66,7 +70,7 @@ export default function CandidateJobDetail() {
             jobType: j.employment_type || 'Full-Time',
             experience: j.experience_level || '2-4 years',
             experienceLevel: j.experience_level || '2-4 years',
-            salaryRange: formatSalaryRange(j.salary_min, j.salary_max),
+            salaryRange: formatSalaryRange(j.salary_min, j.salary_max, j.salary_currency || 'INR'),
             description: j.description || '',
             responsibilities: j.responsibilities ? j.responsibilities.split('\n').filter(Boolean) : [],
             requirements: j.qualifications ? j.qualifications.split('\n').filter(Boolean) : [],
@@ -118,8 +122,12 @@ export default function CandidateJobDetail() {
   const matchedSkills = reqSkills.filter((rs) =>
     candSkills.some((cs) => cs.toLowerCase() === rs.toLowerCase())
   );
-  const skillMatchPct = reqSkills.length > 0 ? Math.round((matchedSkills.length / reqSkills.length) * 100) : 85;
-  const matchPotential = Math.max(70, Math.min(98, skillMatchPct));
+  const skillMatchPct = reqSkills.length > 0 ? Math.round((matchedSkills.length / reqSkills.length) * 100) : null;
+  const matchPotential = skillMatchPct;
+  const completionPct = candidateProfile?.completeness?.percentage ?? (candidateProfile ? 0 : null);
+  const isProfileEligible = candidateProfile?.completeness
+    ? Boolean(candidateProfile.completeness.is_eligible && completionPct >= 85)
+    : false;
 
   if (loading) {
     return (
@@ -148,8 +156,9 @@ export default function CandidateJobDetail() {
     <div className="max-w-5xl mx-auto space-y-8">
       {/* Top back button */}
       <button
-        onClick={() => navigate('/candidate/jobs')}
-        className="flex items-center gap-1.5 text-xs font-semibold text-slate-500 hover:text-slate-900 transition-colors"
+        type="button"
+        onClick={() => navigate(`/candidate/jobs${location.search}`)}
+        className="flex items-center gap-1.5 text-xs font-semibold text-slate-500 hover:text-slate-900 transition-colors cursor-pointer"
       >
         <ArrowLeft className="h-4 w-4" />
         Back to Jobs Listing
@@ -188,8 +197,12 @@ export default function CandidateJobDetail() {
                 <span className="flex items-center gap-1 text-emerald-700 font-bold">
                   {job.salaryRange && !job.salaryRange.toLowerCase().includes('competitive') ? (
                     <>
-                      <IndianRupee className="h-3.5 w-3.5" />
-                      {job.salaryRange.replace(/^₹\s*/, '')}
+                      {job.salaryRange.includes('$') ? (
+                        <DollarSign className="h-3.5 w-3.5" />
+                      ) : (
+                        <IndianRupee className="h-3.5 w-3.5" />
+                      )}
+                      {job.salaryRange.replace(/^[₹$]\s*/, '')}
                     </>
                   ) : (
                     <>
@@ -212,7 +225,7 @@ export default function CandidateJobDetail() {
               <div className="space-y-2">
                 <div className="px-4 py-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-bold flex items-center gap-2">
                   <CheckCircle2 className="h-4 w-4 text-emerald-600" />
-                  <span>Applied ({existingApp.status.replace('_', ' ').toUpperCase()})</span>
+                  <span>Applied ({getStatusConfig(existingApp.status).label})</span>
                 </div>
                 <Link to="/candidate/applications">
                   <Button size="sm" variant="outline" className="w-full justify-center">
@@ -224,12 +237,12 @@ export default function CandidateJobDetail() {
               <div className="px-4 py-2.5 rounded-xl bg-slate-100 border border-slate-200 text-slate-500 text-xs font-semibold text-center">
                 Position Closed
               </div>
-            ) : candidateProfile?.completeness && !candidateProfile.completeness.is_eligible ? (
+            ) : candidateProfile?.completeness && (!candidateProfile.completeness.is_eligible || (candidateProfile.completeness.percentage ?? 0) < 85) ? (
               <div className="space-y-2 w-full max-w-xs">
                 <Link to="/candidate/profile" className="block w-full">
                   <Button size="lg" variant="secondary" className="w-full justify-center bg-amber-50 text-amber-900 border-amber-300 hover:bg-amber-100 font-bold text-xs py-3 shadow-xs">
                     <AlertTriangle className="h-4 w-4 mr-1.5 text-amber-600 shrink-0" />
-                    Complete Profile to Apply ({candidateProfile.completeness.percentage}%)
+                    Complete Profile to Apply ({candidateProfile.completeness.percentage ?? 0}% / 85%)
                   </Button>
                 </Link>
                 <p className="text-[11px] text-amber-700 text-center font-medium">
@@ -244,15 +257,20 @@ export default function CandidateJobDetail() {
               </Link>
             )}
             <button
+              type="button"
               onClick={() => {
                 if (navigator.clipboard) {
-                  navigator.clipboard.writeText(window.location.href);
-                  alert('Job link copied to clipboard!');
+                  navigator.clipboard.writeText(window.location.href).then(() => {
+                    setCopied(true);
+                    setTimeout(() => setCopied(false), 2500);
+                  }).catch(() => {});
                 }
               }}
-              className="px-4 py-2 text-xs font-semibold text-slate-500 hover:text-slate-700 flex items-center justify-center gap-1.5 border border-slate-200 rounded-xl hover:bg-slate-50"
+              aria-label={copied ? 'Job link copied' : 'Share job link'}
+              className="px-4 py-2 text-xs font-semibold text-slate-600 hover:text-slate-800 flex items-center justify-center gap-1.5 border border-slate-200 rounded-xl hover:bg-slate-50 cursor-pointer"
             >
-              <Share2 className="h-3.5 w-3.5" /> Share Job
+              {copied ? <Check className="h-3.5 w-3.5 text-emerald-600" /> : <Share2 className="h-3.5 w-3.5" />}
+              {copied ? 'Link Copied' : 'Share Job'}
             </button>
           </div>
         </div>
@@ -322,7 +340,13 @@ export default function CandidateJobDetail() {
             </div>
 
             <div className="flex items-center justify-around py-3">
-              <ProgressRing value={matchPotential} size={90} colorScheme="teal" />
+              {matchPotential !== null ? (
+                <ProgressRing value={matchPotential} size={90} colorScheme="teal" variant="dark" />
+              ) : (
+                <div className="text-center px-3 py-2 rounded-lg bg-slate-800/70 border border-slate-700 text-xs text-slate-300">
+                  Skill match score calculates after skills are specified for this role.
+                </div>
+              )}
               <div className="space-y-1">
                 <span className="text-xs text-slate-400">Match Potential</span>
                 <p className="text-lg font-extrabold text-white">
@@ -347,11 +371,19 @@ export default function CandidateJobDetail() {
 
             {!existingApp && job.status === 'Active' && (
               <div className="pt-2">
-                <Link to={`/candidate/apply/${job.id}`}>
-                  <Button size="md" className="w-full bg-teal-500 hover:bg-teal-400 text-slate-950 font-bold justify-center">
-                    Apply Now with AI Resume
-                  </Button>
-                </Link>
+                {candidateProfile && !isProfileEligible ? (
+                  <Link to="/candidate/profile">
+                    <Button size="md" className="w-full bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold justify-center">
+                      Complete Profile to Apply ({completionPct ?? 0}% / 85%)
+                    </Button>
+                  </Link>
+                ) : (
+                  <Link to={`/candidate/apply/${job.id}`}>
+                    <Button size="md" className="w-full bg-teal-500 hover:bg-teal-400 text-slate-950 font-bold justify-center">
+                      Apply Now with AI Resume
+                    </Button>
+                  </Link>
+                )}
               </div>
             )}
           </Card>

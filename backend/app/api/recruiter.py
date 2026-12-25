@@ -10,6 +10,7 @@ from sqlalchemy import func
 from sqlalchemy.orm import Session, joinedload, selectinload
 
 from app.core.database import get_db
+from app.core.datetime_utils import ensure_utc, to_utc_iso
 from app.core.rate_limit import rate_limit
 from app.core.security import (
     create_access_token,
@@ -18,6 +19,7 @@ from app.core.security import (
     require_org_role,
 )
 from app.db.models.application import Application
+from app.db.models.audit_log import AuditLog
 from app.db.models.candidate_profile import CandidateProfile
 from app.db.models.interview import Interview
 from app.db.models.job import Job
@@ -72,6 +74,27 @@ def _get_organization_settings(org: Organization | None) -> dict:
     if not org or not isinstance(org.settings, dict):
         return {}
     return org.settings
+
+
+def _load_application_viewed_map(db: Session, application_ids: list[uuid.UUID]) -> dict[str, str]:
+    """Batch-loads first employer view timestamps keyed by stringified application UUID."""
+    if not application_ids:
+        return {}
+    viewed_rows = (
+        db.query(AuditLog.entity_id, func.min(AuditLog.created_at))
+        .filter(
+            AuditLog.action == "application_viewed",
+            AuditLog.entity_type == "application",
+            AuditLog.entity_id.in_([str(aid) for aid in application_ids]),
+        )
+        .group_by(AuditLog.entity_id)
+        .all()
+    )
+    return {
+        str(eid): to_utc_iso(ts)
+        for eid, ts in viewed_rows
+        if eid and ts is not None
+    }
 
 
 @router.get("/profile", response_model=dict)
@@ -199,10 +222,10 @@ async def get_recruiter_settings(
         return cached
 
     defaults = {
-        "workspaceName": org.name if org else "Default Workspace",
-        "companyWebsite": org.website if org else "",
-        "industry": org.industry if org else "Software & Technology",
-        "plan": org.plan if org else "enterprise",
+        "workspaceName": (org.name or "Default Workspace") if org else "Default Workspace",
+        "companyWebsite": (org.website or "") if org else "",
+        "industry": (org.industry or "Software & Technology") if org else "Software & Technology",
+        "plan": (org.plan or "enterprise") if org else "enterprise",
         "timezone": "Asia/Kolkata (IST)",
         "currency": "INR (₹)",
         "skillWeight": 40,
@@ -219,7 +242,11 @@ async def get_recruiter_settings(
         "databaseStatus": "Operational — PostgreSQL Multi-Tenant Architecture",
     }
     if org and org.settings and isinstance(org.settings, dict):
-        defaults.update(org.settings)
+        for key, val in org.settings.items():
+            if val is not None:
+                defaults[key] = val
+            elif isinstance(defaults.get(key), str):
+                defaults[key] = ""
 
     result = {"success": True, "data": defaults}
     await cache_service.set(cache_key, result, ttl=settings.redis_cache_ttl_organization)
@@ -921,7 +948,7 @@ async def get_recruiter_dashboard(
 
     # Average score
     scored_apps = [a.ai_score for a in apps if a.ai_score is not None]
-    avg_score = round(sum(scored_apps) / len(scored_apps), 1) if scored_apps else 88.0
+    avg_score = round(sum(scored_apps) / len(scored_apps), 1) if scored_apps else None
 
     # Pipeline stats for funnel chart
     pipeline = {
@@ -933,24 +960,36 @@ async def get_recruiter_dashboard(
         "hired": sum(1 for a in apps if a.status == "hired"),
     }
 
+    # Batch-load first employer view timestamps so top_candidates and app_cards never reference undefined vars
+    viewed_map = _load_application_viewed_map(db, [a.id for a in apps])
+
     # Top candidates across active jobs
     top_apps = sorted(
         [a for a in apps if a.ai_score is not None],
-        key=lambda x: x.ai_score or 0,
+        key=lambda x: x.final_score if x.final_score is not None else (x.ai_score or 0),
         reverse=True
     )[:5]
 
     top_candidates = [
         {
+            "id": str(a.id),
             "applicationId": str(a.id),
+            "rankPosition": idx + 1,
             "candidateName": a.candidate.full_name if a.candidate else "Candidate",
             "candidateEmail": a.candidate.email if a.candidate else "",
+            "jobId": str(a.job_id),
             "jobTitle": a.job.title if a.job else "",
             "matchScore": a.ai_score,
+            "skillScore": a.skill_match_score,
+            "resumeScore": a.resume_score,
+            "finalScore": a.final_score if a.final_score is not None else a.ai_score,
             "status": a.status,
             "appliedDate": a.created_at.strftime("%b %d, %Y") if a.created_at else "",
+            "viewedAt": (viewed_at_val := viewed_map.get(str(a.id))),
+            "viewed_at": viewed_at_val,
+            "isViewed": bool(viewed_at_val or a.status != "applied"),
         }
-        for a in top_apps
+        for idx, a in enumerate(top_apps)
     ]
 
     job_cards = [
@@ -961,6 +1000,10 @@ async def get_recruiter_dashboard(
             "location": j.location or "Remote",
             "workplaceType": j.workplace_type or "Remote",
             "employmentType": j.employment_type or "Full-time",
+            "experienceLevel": j.experience_level or "Mid Level (2-4 yrs)",
+            "salaryMin": j.salary_min,
+            "salaryMax": j.salary_max,
+            "salaryCurrency": j.salary_currency or "INR",
             "status": j.status,
             "applicants": len(j.applications) if j.applications else 0,
             "applicantsCount": len(j.applications) if j.applications else 0,
@@ -975,14 +1018,18 @@ async def get_recruiter_dashboard(
             "candidateName": a.candidate.full_name if a.candidate else "Candidate",
             "candidateEmail": a.candidate.email if a.candidate else "",
             "candidate_name": a.candidate.full_name if a.candidate else "Candidate",
+            "jobId": str(a.job_id),
             "jobTitle": a.job.title if a.job else "",
             "job_title": a.job.title if a.job else "",
-            "matchScore": a.ai_score or 85,
-            "skillScore": a.skill_match_score or 85,
-            "resumeScore": a.resume_score or 85,
-            "finalScore": a.final_score or a.ai_score or 85,
+            "matchScore": a.ai_score,
+            "skillScore": a.skill_match_score,
+            "resumeScore": a.resume_score,
+            "finalScore": a.final_score if a.final_score is not None else a.ai_score,
             "status": a.status,
             "appliedDate": a.created_at.strftime("%Y-%m-%d") if a.created_at else "",
+            "viewedAt": (card_viewed_at := viewed_map.get(str(a.id))),
+            "viewed_at": card_viewed_at,
+            "isViewed": bool(card_viewed_at or a.status != "applied"),
         }
         for a in apps
     ]
@@ -990,15 +1037,18 @@ async def get_recruiter_dashboard(
     interview_cards = [
         {
             "id": str(iv.id),
+            "applicationId": str(iv.application_id),
             "candidateName": iv.application.candidate.full_name if iv.application and iv.application.candidate else "Candidate",
             "jobTitle": iv.application.job.title if iv.application and iv.application.job else "",
             "roundName": iv.round_name,
             "roundType": iv.round_type,
-            "date": iv.scheduled_at.isoformat() if iv.scheduled_at else "",
-            "time": iv.scheduled_at.strftime("%I:%M %p") if iv.scheduled_at else "",
+            "scheduledAt": to_utc_iso(iv.scheduled_at),
+            "date": to_utc_iso(iv.scheduled_at),
+            "time": ensure_utc(iv.scheduled_at).strftime("%I:%M %p UTC") if iv.scheduled_at else "",
             "meetingLink": iv.meeting_link,
             "status": iv.status,
             "interviewer": iv.interviewer_name,
+            "interviewerName": iv.interviewer_name,
         }
         for iv in interviews
     ]
@@ -1006,9 +1056,13 @@ async def get_recruiter_dashboard(
     offer_cards = [
         {
             "id": str(o.id),
+            "applicationId": str(o.application_id),
             "candidateName": o.application.candidate.full_name if o.application and o.application.candidate else "Candidate",
             "jobTitle": o.application.job.title if o.application and o.application.job else "",
             "salary": o.offered_salary,
+            "offeredSalary": o.offered_salary,
+            "salaryCurrency": o.currency or "INR",
+            "salary_currency": o.currency or "INR",
             "joiningDate": o.joining_date,
             "status": o.status,
         }
@@ -1088,6 +1142,7 @@ def get_recruiter_candidates(
         db.query(Application)
         .options(
             joinedload(Application.job),
+            joinedload(Application.resume),
             joinedload(Application.candidate)
             .joinedload(User.candidate_profile)
             .selectinload(CandidateProfile.skills)
@@ -1107,15 +1162,36 @@ def get_recruiter_candidates(
         expires_in=300,
     )
 
+    viewed_map = _load_application_viewed_map(db, [a.id for a in apps])
+
+    def _parse_json_safe(raw_val, default):
+        if raw_val is None:
+            return default
+        if isinstance(raw_val, (list, dict)):
+            return raw_val
+        if isinstance(raw_val, str) and raw_val.strip():
+            try:
+                return json.loads(raw_val)
+            except Exception:
+                return default
+        return default
+
     has_signed_supabase_avatar = False
     candidate_cards = []
     for a in apps:
         cand = a.candidate
         prof = cand.candidate_profile if cand else None
+        resume_obj = getattr(a, "resume", None)
         skills = [cs.skill.name for cs in prof.skills if cs.skill] if prof else []
         cand_meta = cand.settings if cand and isinstance(cand.settings, dict) else {}
-        exp_history = cand_meta.get("experience", [])
-        about_text = prof.summary if prof and prof.summary else (cand_meta.get("about") or f"Candidate skilled in {', '.join(skills[:3]) if skills else 'software engineering'}.")
+        exp_history = _parse_json_safe(prof.experience_data if prof else None, None)
+        if not exp_history:
+            exp_history = cand_meta.get("experience", [])
+        projects_list = _parse_json_safe(prof.projects_data if prof else None, [])
+        certs_list = _parse_json_safe(prof.certifications_data if prof else None, [])
+        manually_edited = _parse_json_safe(prof.manually_edited_fields if prof else None, [])
+        about_text = prof.summary if prof and prof.summary else (cand_meta.get("about") or "")
+        viewed_at_val = viewed_map.get(str(a.id))
 
         has_avatar, avatar_url = avatar_map.get(cand.id, (False, None)) if cand else (False, None)
         if cand and (cand.avatar_storage_provider or "").lower() == "supabase" and avatar_url:
@@ -1139,6 +1215,9 @@ def get_recruiter_candidates(
             "jobTitle": a.job.title if a.job else "",
             "jobId": str(a.job_id),
             "status": a.status,
+            "viewedAt": viewed_at_val,
+            "viewed_at": viewed_at_val,
+            "isViewed": bool(viewed_at_val or a.status != "applied"),
             "experience": prof.total_experience_years if prof and prof.total_experience_years is not None else 0,
             "education": (prof.education_summary or prof.degree or "Bachelor's") if prof else "Bachelor's",
             "college": prof.college if prof and prof.college else "",
@@ -1146,12 +1225,22 @@ def get_recruiter_candidates(
             "location": prof.location if prof and prof.location else "India",
             "skills": skills,
             "about": about_text,
-            "matchScore": a.ai_score or 85,
+            "matchScore": a.ai_score,
             "appliedDate": a.created_at.strftime("%Y-%m-%d") if a.created_at else "",
             "resumeUploaded": bool(a.resume_url or a.resume_id),
             "resumeUrl": a.resume_url or (f"/api/resumes/{a.resume_id}/download" if a.resume_id else None),
             "resumeId": str(a.resume_id) if a.resume_id else None,
+            "resumeFilename": resume_obj.filename if resume_obj else a.resume_filename,
+            "storageProvider": resume_obj.storage_provider if resume_obj else None,
             "experienceHistory": exp_history,
+            "projects": projects_list,
+            "certifications": certs_list,
+            "manuallyEditedFields": manually_edited,
+            "links": {
+                "linkedin": prof.linkedin_url if prof else None,
+                "github": prof.github_url if prof else None,
+                "portfolio": prof.portfolio_url if prof else None,
+            },
             "screening": {
                 "screeningId": str(a.screening.id),
                 "overallScore": a.screening.overall_score,

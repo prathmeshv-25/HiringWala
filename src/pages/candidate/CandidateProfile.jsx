@@ -6,15 +6,16 @@ import { applyAvatarUpdateToProfile } from '../../utils/avatarSync';
 import {
   User, Mail, Phone, MapPin, GraduationCap, Briefcase, Code, FolderGit2,
   FileText, Upload, Sparkles, Plus, Trash2, Edit2, Save, CheckCircle2,
-  X, GitBranch, Link2, Globe, AlertCircle, RefreshCw, ExternalLink, Eye,
+  X, GitBranch, Link2, Globe, AlertCircle, RefreshCw, ExternalLink,
   FileCheck, Award, AlertTriangle, ShieldCheck, Download, Calendar, Languages,
   Camera, Settings
 } from 'lucide-react';
 import Card from '../../components/ui/Card';
 import Button from '../../components/ui/Button';
 import Input from '../../components/ui/Input';
+import Select from '../../components/ui/Select';
+import Textarea from '../../components/ui/Textarea';
 import Badge from '../../components/ui/Badge';
-import ProgressBar from '../../components/ui/ProgressBar';
 import Header from '../../components/layout/Header';
 import Avatar from '../../components/ui/Avatar';
 import Modal from '../../components/ui/Modal';
@@ -76,9 +77,12 @@ function ExperienceModal({ initial, onSave, onClose }) {
           </label>
         </div>
         <div className="sm:col-span-2">
-          <label className="block text-xs font-semibold text-slate-700 mb-1">Description (Optional)</label>
-          <textarea rows={3} value={form.description} onChange={e => set('description', e.target.value)}
-            className="w-full p-3 text-xs bg-white border border-slate-200 rounded-xl focus:border-primary-400 focus:ring-2 focus:ring-primary-100 focus:outline-none resize-none" />
+          <Textarea
+            label="Description (Optional)"
+            rows={3}
+            value={form.description}
+            onChange={e => set('description', e.target.value)}
+          />
         </div>
       </div>
     </Modal>
@@ -112,11 +116,12 @@ function ProjectModal({ initial, onSave, onClose }) {
     >
       <div className="space-y-3">
         <Input label="Project Title *" value={form.title} onChange={e => set('title', e.target.value)} />
-        <div>
-          <label className="block text-xs font-semibold text-slate-700 mb-1">Description (Optional)</label>
-          <textarea rows={3} value={form.description} onChange={e => set('description', e.target.value)}
-            className="w-full p-3 text-xs bg-white border border-slate-200 rounded-xl focus:border-primary-400 focus:ring-2 focus:ring-primary-100 focus:outline-none resize-none" />
-        </div>
+        <Textarea
+          label="Description (Optional)"
+          rows={3}
+          value={form.description}
+          onChange={e => set('description', e.target.value)}
+        />
         <Input label="Tech Stack (comma-separated)" placeholder="React, FastAPI, PostgreSQL" value={form.techStack} onChange={e => set('techStack', e.target.value)} />
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <Input label="GitHub / Repo URL" placeholder="https://github.com/..." value={form.repoUrl} onChange={e => set('repoUrl', e.target.value)} />
@@ -200,7 +205,6 @@ export default function CandidateProfile() {
   const [resumeUploading, setResumeUploading] = useState(false);
   const [resumeUploadError, setResumeUploadError] = useState('');
   const [reExtracting, setReExtracting]       = useState(false);
-  const [showRawText, setShowRawText]         = useState(false);
 
   // ── Load profile from authoritative backend ────────────────
   const loadProfile = useCallback(async () => {
@@ -251,6 +255,40 @@ export default function CandidateProfile() {
       setError('Date of birth cannot be in the future.');
       return;
     }
+    if (!formData.name || !formData.name.trim()) {
+      setError('Full name is required.');
+      return;
+    }
+    if (!formData.phone || !formData.phone.trim()) {
+      setError('Phone number is required.');
+      return;
+    }
+    if (!formData.college || !formData.college.trim()) {
+      setError('College / university name is required.');
+      return;
+    }
+    if (!formData.degree || !formData.degree.trim()) {
+      setError('Degree / branch is required.');
+      return;
+    }
+    if (!formData.about || formData.about.trim().length < 10) {
+      setError('Professional summary must be at least 10 characters.');
+      return;
+    }
+
+    const urlChecks = [
+      { key: 'linkedinUrl', label: 'LinkedIn URL' },
+      { key: 'githubUrl', label: 'GitHub URL' },
+      { key: 'portfolioUrl', label: 'Portfolio URL' },
+    ];
+    for (const { key, label } of urlChecks) {
+      const val = (formData[key] || '').trim();
+      if (val && !/^https?:\/\/.+/i.test(val)) {
+        setError(`${label} must start with https:// or http://`);
+        return;
+      }
+    }
+
     setSaving(true);
     setError('');
     try {
@@ -488,6 +526,10 @@ export default function CandidateProfile() {
       setResumeUploadError('Only PDF (.pdf) and Word documents (.docx) are supported.');
       return;
     }
+    if (file.size > 10 * 1024 * 1024) {
+      setResumeUploadError('Resume file must not exceed 10 MB.');
+      return;
+    }
 
     setResumeUploading(true);
     setResumeUploadError('');
@@ -499,7 +541,6 @@ export default function CandidateProfile() {
       const result = await apiUpload('/api/candidate/resume', formData, firebaseUser);
       if (result?.success) {
         await loadProfile();
-        setShowRawText(true);
         if (result.data?.extraction_status === 'failed') {
           setResumeUploadError('Resume was uploaded, but text extraction failed. Please review your profile manually or retry.');
         }
@@ -550,6 +591,7 @@ export default function CandidateProfile() {
       window.URL.revokeObjectURL(objectUrl);
     } catch (err) {
       console.error('Failed to download resume securely:', err);
+      setResumeUploadError(err.message || 'Unable to download resume. Please try again.');
     } finally {
       setDownloadingResume(false);
     }
@@ -825,36 +867,31 @@ export default function CandidateProfile() {
 
                   {/* Date of Birth field */}
                   <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1">
-                      Date of Birth
-                    </label>
-                    <input
+                    <Input
+                      label="Date of Birth"
                       type="date"
                       max={new Date().toISOString().split('T')[0]}
                       value={formData.dateOfBirth || ''}
                       onChange={e => set('dateOfBirth', e.target.value)}
-                      className="w-full p-2.5 text-xs bg-white border border-slate-200 rounded-xl focus:border-primary-400 focus:ring-2 focus:ring-primary-100 focus:outline-none"
                     />
                     <span className="text-[10px] text-slate-400">Optional • Private personal data</span>
                   </div>
 
                   {/* Gender selection */}
                   <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1">
-                      Gender
-                    </label>
-                    <select
+                    <Select
+                      label="Gender"
                       value={formData.gender || ''}
                       onChange={e => set('gender', e.target.value)}
-                      className="w-full p-2.5 text-xs bg-white border border-slate-200 rounded-xl focus:border-primary-400 focus:ring-2 focus:ring-primary-100 focus:outline-none"
-                    >
-                      <option value="">Select Gender (Optional)</option>
-                      <option value="Male">Male</option>
-                      <option value="Female">Female</option>
-                      <option value="Non-Binary">Non-Binary</option>
-                      <option value="Prefer not to say">Prefer not to say</option>
-                      <option value="Other">Other</option>
-                    </select>
+                      placeholder="Select Gender (Optional)"
+                      options={[
+                        { value: 'Male', label: 'Male' },
+                        { value: 'Female', label: 'Female' },
+                        { value: 'Non-Binary', label: 'Non-Binary' },
+                        { value: 'Prefer not to say', label: 'Prefer not to say' },
+                        { value: 'Other', label: 'Other' },
+                      ]}
+                    />
                     <span className="text-[10px] text-slate-400">Optional • Not used in hiring decisions</span>
                   </div>
                 </div>
@@ -869,32 +906,36 @@ export default function CandidateProfile() {
                     <span className="text-[10px] text-slate-500">Record proficiency levels</span>
                   </div>
 
-                  <div className="flex flex-col sm:flex-row gap-2">
-                    <input
-                      type="text"
-                      placeholder="Language name (e.g. English, Hindi, Spanish)…"
-                      value={newLangName}
-                      onChange={e => setNewLangName(e.target.value)}
-                      onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); handleAddLanguage(); } }}
-                      className="flex-1 p-2 text-xs bg-white border border-slate-200 rounded-xl focus:border-primary-400 focus:ring-2 focus:ring-primary-100 focus:outline-none"
-                    />
-                    <select
-                      value={newLangProf}
-                      onChange={e => setNewLangProf(e.target.value)}
-                      className="p-2 text-xs bg-white border border-slate-200 rounded-xl focus:border-primary-400 focus:outline-none shrink-0"
-                    >
-                      <option value="Beginner">Beginner</option>
-                      <option value="Intermediate">Intermediate</option>
-                      <option value="Advanced">Advanced</option>
-                      <option value="Native/Fluent">Native/Fluent</option>
-                    </select>
+                  <div className="flex flex-col sm:flex-row gap-2 items-stretch sm:items-start">
+                    <div className="flex-1">
+                      <Input
+                        aria-label="Language name"
+                        placeholder="Language name (e.g. English, Hindi, Spanish)…"
+                        value={newLangName}
+                        onChange={e => setNewLangName(e.target.value)}
+                        onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); handleAddLanguage(); } }}
+                      />
+                    </div>
+                    <div className="sm:w-44 shrink-0">
+                      <Select
+                        aria-label="Language proficiency"
+                        value={newLangProf}
+                        onChange={e => setNewLangProf(e.target.value)}
+                        options={[
+                          { value: 'Beginner', label: 'Beginner' },
+                          { value: 'Intermediate', label: 'Intermediate' },
+                          { value: 'Advanced', label: 'Advanced' },
+                          { value: 'Native/Fluent', label: 'Native/Fluent' },
+                        ]}
+                      />
+                    </div>
                     <Button
                       type="button"
                       size="sm"
                       variant="outline"
                       onClick={handleAddLanguage}
                       disabled={!newLangName.trim()}
-                      className="shrink-0"
+                      className="shrink-0 h-[38px]"
                     >
                       Add Language
                     </Button>
@@ -932,15 +973,12 @@ export default function CandidateProfile() {
                 </div>
 
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Professional Summary / Bio *
-                  </label>
-                  <textarea
+                  <Textarea
+                    label="Professional Summary / Bio *"
                     rows={4}
                     value={formData.about}
                     onChange={e => set('about', e.target.value)}
                     placeholder="Write a clear professional summary highlighting your key skills, background, and career focus..."
-                    className="w-full p-3 text-xs bg-white border border-slate-200 rounded-xl focus:border-primary-400 focus:ring-2 focus:ring-primary-100 focus:outline-none resize-none leading-relaxed"
                   />
                   <span className="text-[10px] text-slate-500 font-medium">* Required: non-empty summary (minimum 10 characters)</span>
                 </div>
@@ -958,6 +996,37 @@ export default function CandidateProfile() {
                     <Input label="Personal Portfolio URL" value={formData.portfolioUrl} onChange={e => set('portfolioUrl', e.target.value)} placeholder="https://yoursite.com" />
                     <span className="text-[10px] text-slate-400">Optional (+3% Link bonus)</span>
                   </div>
+                </div>
+
+                {error && (
+                  <div role="alert" className="p-3 bg-red-50 border border-red-200 rounded-xl text-xs font-semibold text-red-700 flex items-center gap-2">
+                    <AlertCircle className="h-4 w-4 shrink-0 text-red-600" />
+                    <span>{error}</span>
+                  </div>
+                )}
+
+                <div className="flex flex-wrap items-center justify-end gap-2 pt-3 border-t border-slate-100">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => {
+                      setIsEditing(false);
+                      setError('');
+                    }}
+                  >
+                    Cancel
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="primary"
+                    icon={saving ? RefreshCw : Save}
+                    disabled={saving}
+                    onClick={handleSave}
+                  >
+                    {saving ? 'Saving…' : 'Save Changes'}
+                  </Button>
                 </div>
               </div>
             ) : (
@@ -1065,15 +1134,16 @@ export default function CandidateProfile() {
             )}
 
             <div className="flex items-center gap-2 pt-1">
-              <input
-                type="text"
-                placeholder="Add skill (e.g. Python, React, PostgreSQL, Docker)…"
-                value={newSkill}
-                onChange={handleSkillInputChange}
-                onKeyDown={handleSkillInputKeyDown}
-                onPaste={handleSkillInputPaste}
-                className="flex-1 px-3.5 py-2 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:border-primary-400 focus:bg-white transition-colors"
-              />
+              <div className="flex-1">
+                <Input
+                  aria-label="Add technical skill"
+                  placeholder="Add skill (e.g. Python, React, PostgreSQL, Docker)…"
+                  value={newSkill}
+                  onChange={handleSkillInputChange}
+                  onKeyDown={handleSkillInputKeyDown}
+                  onPaste={handleSkillInputPaste}
+                />
+              </div>
               <Button type="button" size="sm" variant="secondary" icon={Plus} onClick={() => handleAddSkill()} disabled={skillSaving || !newSkill.trim()}>
                 Add Skill
               </Button>
@@ -1085,7 +1155,7 @@ export default function CandidateProfile() {
             <SectionHeader
               icon={Briefcase}
               title="Work & Internship Experience"
-              badge={experience.length > 0 ? `${experience.length} entries` : 'Optional for Freshers'}
+              badge={experience.length > 0 ? `${experience.length} ${experience.length === 1 ? 'entry' : 'entries'}` : 'Optional for Freshers'}
               action={<Button size="sm" variant="outline" icon={Plus} onClick={() => setExpModal('add')}>Add Experience</Button>}
             />
             {experience.length === 0 ? (
@@ -1133,7 +1203,7 @@ export default function CandidateProfile() {
             <SectionHeader
               icon={FolderGit2}
               title="Projects Portfolio"
-              badge={projects.length > 0 ? `${projects.length} projects` : 'Optional'}
+              badge={projects.length > 0 ? `${projects.length} ${projects.length === 1 ? 'project' : 'projects'}` : 'Optional'}
               action={<Button size="sm" variant="outline" icon={Plus} onClick={() => setProjModal('add')}>Add Project</Button>}
             />
             {projects.length === 0 ? (
@@ -1194,7 +1264,7 @@ export default function CandidateProfile() {
             <SectionHeader
               icon={Award}
               title="Certifications & Credentials"
-              badge={certifications.length > 0 ? `${certifications.length} credentials` : 'Optional'}
+              badge={certifications.length > 0 ? `${certifications.length} ${certifications.length === 1 ? 'credential' : 'credentials'}` : 'Optional'}
               action={<Button size="sm" variant="outline" icon={Plus} onClick={() => setCertModal('add')}>Add Credential</Button>}
             />
             {certifications.length === 0 ? (
@@ -1445,7 +1515,7 @@ export default function CandidateProfile() {
           </Card>
 
           {/* AI Screening Readiness Advice Card */}
-          <Card padding="lg" className="bg-slate-900 text-white space-y-3">
+          <Card variant="dark" padding="lg" className="bg-slate-900 text-white space-y-3">
             <div className="flex items-center gap-2 text-teal-400 text-xs font-bold uppercase tracking-wider">
               <Sparkles className="h-4 w-4" />
               <span>AI Screening Readiness</span>

@@ -83,7 +83,11 @@ export default function CandidateNav() {
 
 
               {/* Profile button */}
-              <Link to="/candidate/profile" className="flex items-center gap-2.5 p-1.5 rounded-xl hover:bg-slate-50 transition-colors">
+              <Link
+                to="/candidate/profile"
+                aria-label="Candidate profile"
+                className="flex items-center gap-2.5 p-1.5 rounded-xl hover:bg-slate-50 transition-colors"
+              >
                 <Avatar
                   src={user?.avatarUrl || user?.avatar_url || null}
                   refreshEndpoint={(user?.role === 'candidate' || user?.role === 'admin') ? '/api/candidate/avatar-url' : undefined}
@@ -113,11 +117,13 @@ export default function CandidateNav() {
 
               {/* Logout button */}
               <button
+                type="button"
                 onClick={handleLogout}
-                className="p-2 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-xl transition-colors"
+                aria-label="Sign out"
+                className="p-2 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-xl transition-colors cursor-pointer"
                 title="Sign Out"
               >
-                <LogOut className="h-4 w-4" />
+                <LogOut className="h-4 w-4" aria-hidden="true" />
               </button>
             </div>
           </div>
@@ -125,26 +131,36 @@ export default function CandidateNav() {
       </header>
 
       {/* Mobile Bottom Navigation Bar */}
-      <div className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-white border-t border-slate-200 px-1.5 py-1 shadow-lg">
-        <div className="flex justify-around items-center">
+      <nav aria-label="Mobile navigation" className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-white border-t border-slate-200 px-1 py-1 shadow-lg">
+        <div className="grid grid-cols-6 items-center gap-0.5">
           {mobileNavLinks.map((link) => {
             const isActive = location.pathname === link.href || (link.href !== '/candidate/dashboard' && location.pathname.startsWith(link.href));
             const Icon = link.icon;
+            const mobileLabel = {
+              'Dashboard': 'Home',
+              'Explore Jobs': 'Jobs',
+              'Applications': 'Apps',
+              'Interviews': 'Rounds',
+              'Offer Letters': 'Offers',
+              'Settings': 'Settings',
+            }[link.name] || link.name;
             return (
               <Link
                 key={link.name}
                 to={link.href}
-                className={`flex flex-col items-center py-1.5 px-2 rounded-xl transition-all ${
+                aria-label={link.name}
+                aria-current={isActive ? 'page' : undefined}
+                className={`flex flex-col items-center py-1.5 px-1 rounded-xl transition-all min-w-0 ${
                   isActive ? 'text-primary-600 font-semibold' : 'text-slate-500 hover:text-slate-800'
                 }`}
               >
-                <Icon className="h-4 w-4 mb-0.5" />
-                <span className="text-[10px] truncate">{link.name}</span>
+                <Icon className="h-4 w-4 mb-0.5 shrink-0" aria-hidden="true" />
+                <span className="text-[10px] leading-tight truncate max-w-full">{mobileLabel}</span>
               </Link>
             );
           })}
         </div>
-      </div>
+      </nav>
     </>
   );
 }

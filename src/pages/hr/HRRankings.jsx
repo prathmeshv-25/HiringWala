@@ -49,11 +49,15 @@ export default function HRRankings() {
   const [probRating, setProbRating]       = useState('88');
   const [evalNotes, setEvalNotes]         = useState('');
   const [isSubmittingEval, setIsSubmittingEval] = useState(false);
+  const [evalError, setEvalError]         = useState('');
 
   // Decision Modal
   const [decisionApp, setDecisionApp]     = useState(null);
   const [decisionType, setDecisionType]   = useState('hired'); // 'shortlisted' | 'hired' | 'rejected'
   const [decisionNotes, setDecisionNotes] = useState('');
+  const [isSavingDecision, setIsSavingDecision] = useState(false);
+  const [decisionError, setDecisionError] = useState('');
+  const [actionSuccess, setActionSuccess] = useState('');
 
   // ── Load Company-Specific Jobs ───────────────────────────
   useEffect(() => {
@@ -138,48 +142,39 @@ export default function HRRankings() {
 
   useEffect(() => { loadLeaderboard(); }, [loadLeaderboard]);
 
-  // ── Handle interview evaluation submit ────────────────────
+  // ── Handle Interview Evaluation Submit ──────────────────────
   const handleSaveEvaluation = async (e) => {
     e.preventDefault();
     if (!evaluatingApp) return;
+    const t = parseFloat(techRating);
+    const c = parseFloat(commRating);
+    const p = parseFloat(probRating);
+    if ([t, c, p].some((n) => Number.isNaN(n) || n < 0 || n > 100)) {
+      setEvalError('Ratings must be numeric values between 0 and 100.');
+      return;
+    }
 
     setIsSubmittingEval(true);
+    setEvalError('');
     try {
       await apiFetch('/api/rankings/evaluate', {
         method: 'POST',
         body: JSON.stringify({
           applicationId: evaluatingApp.id,
-          technicalRating: parseFloat(techRating),
-          communicationRating: parseFloat(commRating),
-          problemSolvingRating: parseFloat(probRating),
+          technicalRating: t,
+          communicationRating: c,
+          problemSolvingRating: p,
           notes: evalNotes,
         }),
       }, firebaseUser);
 
-      loadLeaderboard();
+      await loadLeaderboard();
       setEvaluatingApp(null);
-      alert('Interview evaluation recorded successfully!');
+      setEvalNotes('');
+      setActionSuccess('Interview evaluation recorded and composite ranking updated.');
+      setTimeout(() => setActionSuccess(''), 4000);
     } catch (err) {
-      console.warn('API interview evaluate fallback:', err.message);
-      // Fallback local update with dense ranking
-      const overall = (parseFloat(techRating) + parseFloat(commRating) + parseFloat(probRating)) / 3;
-      setLeaderboard(prev => {
-        const updated = prev.map(item => {
-          if (item.id === evaluatingApp.id) {
-            const rawScore = 0.40 * (item.skill_match_score || 0) + 0.30 * (item.resume_score || 0) + 0.30 * overall;
-            return {
-              ...item,
-              interview_score: Number(overall.toFixed(1)),
-              raw_score: rawScore,
-              calculated_score: Number(rawScore.toFixed(1)),
-              ranking_stage: 'post_interview',
-            };
-          }
-          return item;
-        });
-        return assignDenseRanks(updated, { stage: stageFilter });
-      });
-      setEvaluatingApp(null);
+      setEvalError(err.message || 'Unable to save interview evaluation. Please verify permissions and try again.');
     } finally {
       setIsSubmittingEval(false);
     }
@@ -188,6 +183,8 @@ export default function HRRankings() {
   // ── Handle HR explicit decision submit ──────────────────────
   const handleSaveDecision = async () => {
     if (!decisionApp) return;
+    setIsSavingDecision(true);
+    setDecisionError('');
 
     try {
       await apiFetch(`/api/rankings/decision/${decisionApp.id}`, {
@@ -198,23 +195,16 @@ export default function HRRankings() {
         }),
       }, firebaseUser);
 
-      loadLeaderboard();
+      await loadLeaderboard();
+      const label = decisionType.replace('_', ' ');
       setDecisionApp(null);
-      alert(`HR Decision saved: Candidate set to ${decisionType.toUpperCase()}`);
+      setDecisionNotes('');
+      setActionSuccess(`Decision saved: Candidate marked as ${label}.`);
+      setTimeout(() => setActionSuccess(''), 4000);
     } catch (err) {
-      console.warn('API decision fallback:', err.message);
-      setLeaderboard(prev => prev.map(item => {
-        if (item.id === decisionApp.id) {
-          return {
-            ...item,
-            hr_decision: decisionType,
-            status: decisionType === 'hired' ? 'hired' : (decisionType === 'shortlisted' ? 'shortlisted' : 'rejected'),
-            hr_decision_notes: decisionNotes,
-          };
-        }
-        return item;
-      }));
-      setDecisionApp(null);
+      setDecisionError(err.message || 'Failed to save HR decision. Please try again.');
+    } finally {
+      setIsSavingDecision(false);
     }
   };
 
@@ -227,6 +217,13 @@ export default function HRRankings() {
         showSearch={false}
       />
 
+      {actionSuccess && (
+        <div role="status" className="flex items-center gap-2 p-3.5 bg-emerald-50 border border-emerald-200 rounded-2xl text-emerald-800 text-xs font-semibold animate-fade-in">
+          <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+          <span>{actionSuccess}</span>
+        </div>
+      )}
+
       {/* ── MANDATORY HUMAN RECRUITER DECISION POLICY BANNER ── */}
       <div className="bg-gradient-to-r from-slate-900 via-indigo-950 to-slate-900 border border-indigo-500/30 rounded-2xl p-5 text-white shadow-xl flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div className="flex items-start gap-3.5">
@@ -234,10 +231,10 @@ export default function HRRankings() {
             <ShieldCheck className="w-5 h-5" />
           </div>
           <div className="space-y-1">
-            <div className="flex items-center gap-2">
-              <h3 className="font-bold text-sm text-white">HR Human Recruiter Approval Policy Active</h3>
+            <div className="flex flex-wrap items-center gap-2">
+              <h3 className="font-bold text-sm text-white">Human Recruiter Approval Policy Active</h3>
               <span className="text-[10px] uppercase font-mono px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
-                Viva Compliant
+                Human-in-the-Loop
               </span>
             </div>
             <p className="text-xs text-slate-300 max-w-2xl leading-relaxed">
@@ -246,8 +243,8 @@ export default function HRRankings() {
           </div>
         </div>
 
-        <div className="flex items-center gap-2 bg-slate-950/60 px-3 py-2 rounded-xl border border-slate-800 shrink-0 text-xs font-mono">
-          <span className="text-slate-400">Weight Formula:</span>
+        <div className="flex flex-wrap items-center gap-1.5 bg-slate-950/60 px-3 py-2 rounded-xl border border-slate-800 shrink-0 text-xs font-mono">
+          <span className="text-slate-400">Formula:</span>
           <span className="text-amber-400 font-bold">40% Skill</span> +
           <span className="text-cyan-400 font-bold">30% Resume</span> +
           <span className="text-purple-400 font-bold">30% Interview</span>
@@ -258,10 +255,13 @@ export default function HRRankings() {
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 bg-white p-4 rounded-2xl border border-slate-200 shadow-xs">
         {/* Job selector */}
         <div className="flex items-center gap-3 w-full md:w-auto">
-          <Users className="w-5 h-5 text-primary-600 shrink-0" />
-          <div className="flex-1 min-w-[240px]">
-            <label className="block text-[11px] font-bold text-slate-400 uppercase mb-0.5">Select Job Position</label>
+          <Users className="w-5 h-5 text-primary-600 shrink-0" aria-hidden="true" />
+          <div className="flex-1 min-w-[220px]">
+            <label htmlFor="rankings-job-select" className="block text-[11px] font-bold text-slate-500 uppercase mb-0.5">
+              Select Job Position
+            </label>
             <select
+              id="rankings-job-select"
               value={selectedJobId}
               onChange={(e) => setSelectedJobId(e.target.value)}
               disabled={jobsLoading || companyJobs.length === 0}
@@ -281,7 +281,11 @@ export default function HRRankings() {
         </div>
 
         {/* Stage Tabs */}
-        <div className="bg-slate-100 p-1 rounded-xl flex text-xs font-semibold text-slate-600 w-full md:w-auto">
+        <div
+          role="tablist"
+          aria-label="Ranking stage filter"
+          className="bg-slate-100 p-1 rounded-xl flex overflow-x-auto max-w-full text-xs font-semibold text-slate-600 w-full md:w-auto"
+        >
           {[
             { key: 'all', label: 'All Candidates' },
             { key: 'pre_interview', label: '1. Pre-Interview Shortlist' },
@@ -289,11 +293,14 @@ export default function HRRankings() {
           ].map((tab) => (
             <button
               key={tab.key}
+              type="button"
+              role="tab"
+              aria-selected={stageFilter === tab.key}
               onClick={() => setStageFilter(tab.key)}
-              className={`px-3 py-1.5 rounded-lg transition-all text-xs ${
+              className={`px-3 py-1.5 rounded-lg transition-all text-xs whitespace-nowrap shrink-0 cursor-pointer ${
                 stageFilter === tab.key
                   ? 'bg-white text-slate-900 shadow-xs font-bold'
-                  : 'text-slate-500 hover:text-slate-800'
+                  : 'text-slate-600 hover:text-slate-900'
               }`}
             >
               {tab.label}
@@ -355,7 +362,12 @@ export default function HRRankings() {
 
                   <div className="space-y-1 min-w-0 flex-1">
                     <div className="flex items-center gap-2 flex-wrap">
-                      <h3 className="font-bold text-slate-900 text-base">{app.candidate_name}</h3>
+                      <Link
+                        to={`/hr/candidates/${app.id}`}
+                        className="font-bold text-slate-900 hover:text-primary-700 text-base transition-colors"
+                      >
+                        {app.candidate_name}
+                      </Link>
                       <Badge variant={app.recommendation_badge} size="sm">
                         {app.ai_recommendation}
                       </Badge>
@@ -442,21 +454,30 @@ export default function HRRankings() {
                 {/* Right: Composite Score + HR Decision Actions */}
                 <div className="lg:col-span-3 flex flex-col items-start lg:items-end gap-3 justify-center">
                   <div className="text-left lg:text-right">
-                    <span className="text-[11px] text-slate-400 font-medium block">Weighted Final Rank Score</span>
+                    <span className="text-[11px] text-slate-500 font-medium block">
+                      {app.ranking_stage === 'post_interview' ? 'Weighted Final Score' : 'Pre-Interview Fit Score'}
+                    </span>
                     <span className="text-2xl font-black text-slate-900 font-mono">
                       {app.calculated_score !== null && app.calculated_score !== undefined
                         ? `${Number(app.calculated_score).toFixed(1)}%`
                         : 'Pending'}
                     </span>
+                    {app.ranking_stage !== 'post_interview' && (
+                      <span className="text-[10px] text-slate-400 block">Normalized until interview evaluated</span>
+                    )}
                   </div>
 
                   <div className="flex items-center gap-2 flex-wrap">
                     {/* Enter Interview Rating Button */}
                     <button
-                      onClick={() => setEvaluatingApp(app)}
+                      type="button"
+                      onClick={() => {
+                        setEvalError('');
+                        setEvaluatingApp(app);
+                      }}
                       className="px-3 py-1.5 rounded-xl bg-purple-50 border border-purple-200 text-purple-700 text-xs font-bold hover:bg-purple-100 transition-colors flex items-center gap-1.5 cursor-pointer"
                     >
-                      <Star className="w-3.5 h-3.5" />
+                      <Star className="w-3.5 h-3.5" aria-hidden="true" />
                       {app.interview_score !== null && app.interview_score !== undefined ? 'Edit Interview' : 'Evaluate Interview (30%)'}
                     </button>
 
@@ -477,21 +498,25 @@ export default function HRRankings() {
                       }`}
                       title={expandedCardIds.has(app.id) ? 'Collapse candidate details' : 'View resume highlights and match insights'}
                     >
-                      <Info className="w-3.5 h-3.5 text-primary-600" />
+                      <Info className="w-3.5 h-3.5 text-primary-600" aria-hidden="true" />
                       <span>More</span>
                       {expandedCardIds.has(app.id) ? (
-                        <ChevronUp className="w-3.5 h-3.5 text-slate-400" />
+                        <ChevronUp className="w-3.5 h-3.5 text-slate-400" aria-hidden="true" />
                       ) : (
-                        <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
+                        <ChevronDown className="w-3.5 h-3.5 text-slate-400" aria-hidden="true" />
                       )}
                     </button>
 
                     {/* HR Decision Action Button */}
                     <button
-                      onClick={() => setDecisionApp(app)}
+                      type="button"
+                      onClick={() => {
+                        setDecisionError('');
+                        setDecisionApp(app);
+                      }}
                       className="px-3 py-1.5 rounded-xl bg-slate-900 text-white text-xs font-bold hover:bg-slate-800 transition-colors flex items-center gap-1.5 cursor-pointer"
                     >
-                      <UserCheck className="w-3.5 h-3.5 text-cyan-400" /> HR Decision
+                      <UserCheck className="w-3.5 h-3.5 text-cyan-400" aria-hidden="true" /> HR Decision
                     </button>
                   </div>
                 </div>
@@ -514,14 +539,26 @@ export default function HRRankings() {
       {evaluatingApp && (
         <Modal
           isOpen={!!evaluatingApp}
-          onClose={() => setEvaluatingApp(null)}
+          onClose={() => {
+            if (!isSubmittingEval) {
+              setEvaluatingApp(null);
+              setEvalError('');
+            }
+          }}
+          loading={isSubmittingEval}
           title={`Evaluate Interview — ${evaluatingApp.candidate_name}`}
           size="md"
         >
           <form onSubmit={handleSaveEvaluation} className="space-y-4 text-xs">
             <div className="p-3 bg-purple-50 border border-purple-200 rounded-xl text-purple-900 text-xs">
-              <strong>Phase 8 Score Calculation:</strong> Rating this candidate adds their 30% Interview Score weight to recalculate their final composite ranking.
+              <strong>Evaluation Weighting:</strong> Rating this candidate adds their 30% interview score weight to recalculate their final composite ranking.
             </div>
+
+            {evalError && (
+              <div role="alert" className="p-3 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs font-medium">
+                {evalError}
+              </div>
+            )}
 
             <Input
               label="Technical Proficiency (0 - 100)"
@@ -552,8 +589,11 @@ export default function HRRankings() {
             />
 
             <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">Interviewer Feedback Notes</label>
+              <label htmlFor="rankings-eval-notes" className="block text-xs font-semibold text-slate-700 mb-1">
+                Interviewer Feedback Notes
+              </label>
               <textarea
+                id="rankings-eval-notes"
                 rows={3}
                 value={evalNotes}
                 onChange={(e) => setEvalNotes(e.target.value)}
@@ -563,8 +603,10 @@ export default function HRRankings() {
             </div>
 
             <div className="flex justify-end gap-2 pt-2">
-              <Button type="button" variant="secondary" onClick={() => setEvaluatingApp(null)}>Cancel</Button>
-              <Button type="submit" variant="primary" disabled={isSubmittingEval}>
+              <Button type="button" variant="secondary" onClick={() => setEvaluatingApp(null)} disabled={isSubmittingEval}>
+                Cancel
+              </Button>
+              <Button type="submit" variant="primary" loading={isSubmittingEval}>
                 {isSubmittingEval ? 'Saving Score…' : 'Submit Interview Score'}
               </Button>
             </div>
@@ -576,17 +618,29 @@ export default function HRRankings() {
       {decisionApp && (
         <Modal
           isOpen={!!decisionApp}
-          onClose={() => setDecisionApp(null)}
+          onClose={() => {
+            if (!isSavingDecision) {
+              setDecisionApp(null);
+              setDecisionError('');
+            }
+          }}
+          loading={isSavingDecision}
           title={`HR Decision Approval — ${decisionApp.candidate_name}`}
           size="md"
         >
           <div className="space-y-4 text-xs">
             <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl text-amber-900 text-xs">
-              <strong>Recruiter Decision Authority:</strong> AI has generated a match score of <strong>{decisionApp.calculated_score}%</strong> (Rank #{decisionApp.rank}). Please select your final human decision below.
+              <strong>Recruiter Decision Authority:</strong> AI computed a fit score of <strong>{decisionApp.calculated_score}%</strong> (Rank #{decisionApp.rank || '—'}). Please select your explicit human decision below.
             </div>
 
+            {decisionError && (
+              <div role="alert" className="p-3 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs font-medium">
+                {decisionError}
+              </div>
+            )}
+
             <div>
-              <label className="block text-xs font-bold text-slate-800 mb-2">Select Recruiter Decision</label>
+              <span className="block text-xs font-bold text-slate-800 mb-2">Select Recruiter Decision</span>
               <div className="grid grid-cols-3 gap-2">
                 {[
                   { key: 'shortlisted', label: 'Shortlist', icon: CheckCircle2, color: 'text-teal-600 border-teal-300 bg-teal-50' },
@@ -597,13 +651,13 @@ export default function HRRankings() {
                     key={d.key}
                     type="button"
                     onClick={() => setDecisionType(d.key)}
-                    className={`p-3 rounded-xl border text-center flex flex-col items-center gap-1 font-bold transition-all ${
+                    className={`p-3 rounded-xl border text-center flex flex-col items-center gap-1 font-bold transition-all cursor-pointer ${
                       decisionType === d.key
                         ? `${d.color} ring-2 ring-slate-900`
                         : 'border-slate-200 hover:bg-slate-50 text-slate-600'
                     }`}
                   >
-                    <d.icon className="w-5 h-5" />
+                    <d.icon className="w-5 h-5" aria-hidden="true" />
                     <span>{d.label}</span>
                   </button>
                 ))}
@@ -611,8 +665,11 @@ export default function HRRankings() {
             </div>
 
             <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">HR Decision Rationale / Notes</label>
+              <label htmlFor="rankings-decision-notes" className="block text-xs font-semibold text-slate-700 mb-1">
+                HR Decision Rationale / Notes
+              </label>
               <textarea
+                id="rankings-decision-notes"
                 rows={3}
                 value={decisionNotes}
                 onChange={(e) => setDecisionNotes(e.target.value)}
@@ -622,8 +679,10 @@ export default function HRRankings() {
             </div>
 
             <div className="flex justify-end gap-2 pt-2">
-              <Button type="button" variant="secondary" onClick={() => setDecisionApp(null)}>Cancel</Button>
-              <Button type="button" variant="primary" onClick={handleSaveDecision}>
+              <Button type="button" variant="secondary" onClick={() => setDecisionApp(null)} disabled={isSavingDecision}>
+                Cancel
+              </Button>
+              <Button type="button" variant="primary" onClick={handleSaveDecision} loading={isSavingDecision}>
                 Confirm HR Decision
               </Button>
             </div>

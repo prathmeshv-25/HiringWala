@@ -5,6 +5,7 @@ export default function ProgressRing({
   label,
   sublabel,
   colorScheme = 'auto',
+  variant = 'light', // 'light' | 'dark'
   animate = true
 }) {
   const percentage = Math.min(Math.max(Math.round(value), 0), 100);
@@ -30,17 +31,25 @@ export default function ProgressRing({
   };
 
   const strokeColor = getColor();
+  const isDark = variant === 'dark';
 
   return (
-    <div className="inline-flex flex-col items-center justify-center">
+    <div
+      className="inline-flex flex-col items-center justify-center"
+      role="progressbar"
+      aria-valuenow={percentage}
+      aria-valuemin={0}
+      aria-valuemax={100}
+      aria-label={label || 'Match percentage'}
+    >
       <div className="relative inline-flex items-center justify-center">
-        <svg width={size} height={size} className="transform -rotate-90">
+        <svg width={size} height={size} className="transform -rotate-90" aria-hidden="true">
           {/* Background circle */}
           <circle
             cx={size / 2}
             cy={size / 2}
             r={radius}
-            stroke="#f1f5f9"
+            stroke={isDark ? 'rgba(255, 255, 255, 0.14)' : '#f1f5f9'}
             strokeWidth={strokeWidth}
             fill="transparent"
           />
@@ -59,17 +68,20 @@ export default function ProgressRing({
           />
         </svg>
         <div className="absolute inset-0 flex flex-col items-center justify-center">
-          <span className="font-bold text-slate-900 font-mono" style={{ fontSize: size > 100 ? '1.5rem' : '1.1rem' }}>
+          <span
+            className={`font-bold font-mono ${isDark ? 'text-white' : 'text-slate-900'}`}
+            style={{ fontSize: size > 100 ? '1.5rem' : '1.1rem' }}
+          >
             {percentage}%
           </span>
           {sublabel && (
-            <span className="text-[10px] uppercase font-medium text-slate-400 -mt-1">
+            <span className={`text-[10px] uppercase font-medium -mt-1 ${isDark ? 'text-slate-300' : 'text-slate-400'}`}>
               {sublabel}
             </span>
           )}
         </div>
       </div>
-      {label && <span className="mt-2 text-xs font-medium text-slate-600">{label}</span>}
+      {label && <span className={`mt-2 text-xs font-medium ${isDark ? 'text-slate-300' : 'text-slate-600'}`}>{label}</span>}
     </div>
   );
 }

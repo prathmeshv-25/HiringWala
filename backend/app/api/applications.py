@@ -1,7 +1,8 @@
+from datetime import datetime, timezone
 import json
 import uuid
 from typing import Annotated
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
@@ -15,6 +16,7 @@ from app.core.security import (
     resolve_active_recruiter_membership,
 )
 from app.db.models.application import Application
+from app.db.models.audit_log import AuditLog
 from app.db.models.job import Job
 from app.db.models.organization import OrganizationMembership
 from app.db.models.resume import Resume
@@ -110,14 +112,132 @@ def _serialize_analysis_data(raw_analysis_data: str | dict | list | None, includ
     return None
 
 
-def application_to_dict(app: Application, include_internal_review: bool = False) -> dict:
+def _parse_json_field(raw_val, default):
+    if raw_val is None:
+        return default
+    if isinstance(raw_val, (list, dict)):
+        return raw_val
+    if isinstance(raw_val, str) and raw_val.strip():
+        try:
+            return json.loads(raw_val)
+        except Exception:
+            return default
+    return default
+
+
+def _load_application_viewed_map(db: Session, apps: list[Application]) -> dict[str, str]:
+    app_ids = [str(a.id) for a in apps if getattr(a, "id", None)]
+    if not app_ids:
+        return {}
+    logs = (
+        db.query(AuditLog)
+        .filter(
+            AuditLog.action == "application_viewed",
+            AuditLog.entity_type == "application",
+            AuditLog.entity_id.in_(app_ids),
+        )
+        .order_by(AuditLog.created_at.asc())
+        .all()
+    )
+    viewed_map: dict[str, str] = {}
+    for entry in logs:
+        if entry.entity_id and entry.entity_id not in viewed_map:
+            viewed_map[entry.entity_id] = entry.created_at.isoformat() if entry.created_at else ""
+    return viewed_map
+
+
+def _record_first_employer_application_view(
+    db: Session,
+    app: Application,
+    viewer: User,
+    request: Request,
+) -> tuple[bool, str | None, list[dict]]:
+    """Records the first employer-level view for an application inside a DB lock.
+
+    Deduplicates across all recruiters in the job's organization so candidates
+    receive one clear 'Application Viewed' notification per employer organization.
+    """
+    job = app.job
+    if not job or not job.organization_id:
+        return False, None, []
+
+    bind = db.get_bind()
+    dialect = bind.dialect.name if bind is not None else ""
+    if dialect == "postgresql":
+        locked_app = (
+            db.query(Application)
+            .filter(Application.id == app.id)
+            .with_for_update()
+            .first()
+        )
+        if locked_app is not None:
+            app = locked_app
+
+    existing_view = (
+        db.query(AuditLog)
+        .filter(
+            AuditLog.action == "application_viewed",
+            AuditLog.entity_type == "application",
+            AuditLog.entity_id == str(app.id),
+            AuditLog.organization_id == job.organization_id,
+        )
+        .first()
+    )
+    if existing_view:
+        viewed_iso = existing_view.created_at.isoformat() if existing_view.created_at else None
+        return False, viewed_iso, []
+
+    org_name = job.organization.name if job.organization else "Employer"
+    job_title = job.title or "Position"
+    viewed_now = datetime.now(timezone.utc)
+    viewed_iso = viewed_now.isoformat()
+    viewed_display = viewed_now.strftime("%d %b %Y, %I:%M %p UTC")
+    outbox: list[dict] = []
+
+    record_audit_log(
+        db=db,
+        action="application_viewed",
+        entity_type="application",
+        entity_id=app.id,
+        user_id=viewer.id,
+        organization_id=job.organization_id,
+        details={
+            "company_name": org_name,
+            "job_title": job_title,
+            "viewed_at": viewed_iso,
+            "viewer_name": viewer.full_name,
+        },
+        request=request,
+    )
+
+    create_notification(
+        db=db,
+        user_id=app.candidate_id,
+        title=f"Application Viewed: {org_name}",
+        message=f"{org_name} viewed your application for {job_title} on {viewed_display}.",
+        notif_type="application_viewed",
+        category="application_status",
+        link="/candidate/applications",
+        broadcast=False,
+        outbox=outbox,
+    )
+
+    return True, viewed_iso, outbox
+
+
+def application_to_dict(
+    app: Application,
+    include_internal_review: bool = False,
+    viewed_at: str | None = None,
+) -> dict:
     cand = app.candidate
     prof = cand.candidate_profile if cand else None
     job = app.job
     org = job.organization if job else None
     skills = [cs.skill.name for cs in prof.skills if cs.skill] if prof else []
+    applicants_count = len(job.applications) if job and job.applications else 1
 
-    return {
+    payload = {
         "id": str(app.id),
         "application_id": str(app.id),
         "job_id": str(app.job_id),
@@ -126,8 +246,25 @@ def application_to_dict(app: Application, include_internal_review: bool = False)
         "candidateId": str(app.candidate_id),
         "job_title": job.title if job else "Role",
         "jobTitle": job.title if job else "Role",
+        "job_location": job.location if job else None,
+        "jobLocation": job.location if job else None,
+        "job_department": job.department if job else None,
+        "jobDepartment": job.department if job else None,
+        "experience_level": job.experience_level if job else None,
+        "experienceLevel": job.experience_level if job else None,
+        "experience_min": job.minimum_experience_years if job else None,
+        "experienceMin": job.minimum_experience_years if job else None,
+        "applicants_count": applicants_count,
+        "applicantsCount": applicants_count,
+        "salary_min": job.salary_min if job else None,
+        "salaryMin": job.salary_min if job else None,
+        "salary_max": job.salary_max if job else None,
+        "salaryMax": job.salary_max if job else None,
+        "salary_currency": job.salary_currency if job else "INR",
+        "salaryCurrency": job.salary_currency if job else "INR",
         "company_name": org.name if org else "Company",
         "company": org.name if org else "Company",
+        "company_industry": org.industry if org else None,
         "candidate_name": cand.full_name if cand else "Candidate",
         "candidateName": cand.full_name if cand else "Candidate",
         "candidate_email": cand.email if cand else "",
@@ -137,11 +274,17 @@ def application_to_dict(app: Application, include_internal_review: bool = False)
         "degree": prof.degree if prof and prof.degree else "",
         "education": (prof.education_summary or prof.degree or "Bachelor's") if prof else "Bachelor's",
         "experience": prof.total_experience_years if prof and prof.total_experience_years is not None else 0,
+        "candidate_exp_yrs": prof.total_experience_years if prof and prof.total_experience_years is not None else 0,
         "skills": skills,
         "about": prof.summary if prof else "",
         "location": (prof.location if prof and prof.location else (job.location if job else "Remote")),
         "workplaceType": job.workplace_type if job else "Remote",
+        "workplace_type": job.workplace_type if job else "Remote",
         "status": app.status,
+        "viewed_at": viewed_at,
+        "viewedAt": viewed_at,
+        "is_viewed": bool(viewed_at or app.status != "applied"),
+        "isViewed": bool(viewed_at or app.status != "applied"),
         "cover_letter": app.cover_letter,
         "coverLetter": app.cover_letter,
         "expected_ctc": getattr(app, "expected_ctc", None),
@@ -175,6 +318,29 @@ def application_to_dict(app: Application, include_internal_review: bool = False)
         "applied_at": app.created_at.isoformat() if app.created_at else "",
         "updated_at": app.updated_at.isoformat() if hasattr(app, "updated_at") and app.updated_at else (app.created_at.isoformat() if app.created_at else ""),
     }
+
+    if include_internal_review:
+        resume_obj = getattr(app, "resume", None)
+        payload.update({
+            "experienceHistory": _parse_json_field(prof.experience_data if prof else None, []),
+            "projects": _parse_json_field(prof.projects_data if prof else None, []),
+            "certifications": _parse_json_field(prof.certifications_data if prof else None, []),
+            "manuallyEditedFields": _parse_json_field(prof.manually_edited_fields if prof else None, []),
+            "languages": _parse_json_field(prof.languages if prof else None, []),
+            "links": {
+                "linkedin": prof.linkedin_url if prof else None,
+                "github": prof.github_url if prof else None,
+                "portfolio": prof.portfolio_url if prof else None,
+            },
+            "graduationYear": prof.graduation_year if prof else None,
+            "educationSummary": prof.education_summary if prof else None,
+            "resumeRawText": resume_obj.raw_text if resume_obj else None,
+            "extractionConfidence": resume_obj.extraction_confidence if resume_obj else None,
+            "storageProvider": resume_obj.storage_provider if resume_obj else None,
+            "notes": app.notes,
+        })
+
+    return payload
 
 
 @router.post("", response_model=dict, status_code=status.HTTP_201_CREATED)
@@ -440,7 +606,14 @@ def get_my_applications(
         .order_by(Application.created_at.desc())
         .all()
     )
-    return {"success": True, "data": [application_to_dict(a, include_internal_review=False) for a in apps]}
+    viewed_map = _load_application_viewed_map(db, apps)
+    return {
+        "success": True,
+        "data": [
+            application_to_dict(a, include_internal_review=False, viewed_at=viewed_map.get(str(a.id)))
+            for a in apps
+        ],
+    }
 
 
 @router.get("/candidate", response_model=dict)
@@ -485,11 +658,12 @@ def get_job_applications(
 
 
 @router.get("/{app_id}", response_model=dict)
-def get_application_details(
+async def get_application_details(
     app_id: str,
     request: Request,
     current_user: Annotated[User, Depends(get_current_user)],
     db: Annotated[Session, Depends(get_db)],
+    track_view: bool = Query(default=True),
 ):
     try:
         a_uuid = uuid.UUID(app_id)
@@ -513,10 +687,93 @@ def get_application_details(
     if not is_owner and not is_authorized_recruiter:
         raise HTTPException(status_code=403, detail="Access denied to this application.")
 
+    viewed_at: str | None = None
+    if is_authorized_recruiter and not is_owner and track_view:
+        created_view, viewed_at, outbox = _record_first_employer_application_view(
+            db=db,
+            app=app,
+            viewer=current_user,
+            request=request,
+        )
+        if created_view:
+            try:
+                db.commit()
+                db.refresh(app)
+            except Exception:
+                db.rollback()
+                raise
+            if app.job and app.job.organization_id:
+                await cache_service.invalidate_application_caches(
+                    org_id=app.job.organization_id,
+                    job_id=app.job_id,
+                )
+            flush_notification_outbox(outbox)
+    else:
+        viewed_map = _load_application_viewed_map(db, [app])
+        viewed_at = viewed_map.get(str(app.id))
+
     return {
         "success": True,
-        "data": application_to_dict(app, include_internal_review=is_authorized_recruiter),
+        "data": application_to_dict(
+            app,
+            include_internal_review=is_authorized_recruiter,
+            viewed_at=viewed_at,
+        ),
     }
+
+
+@router.post("/{app_id}/view", response_model=dict)
+async def mark_application_viewed(
+    app_id: str,
+    request: Request,
+    current_user: Annotated[User, Depends(get_current_user)],
+    db: Annotated[Session, Depends(get_db)],
+):
+    """Explicitly records an employer dossier view (deduplicated per organization)."""
+    try:
+        a_uuid = uuid.UUID(app_id)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid application ID format.")
+
+    app = db.query(Application).filter(Application.id == a_uuid).first()
+    if not app:
+        raise HTTPException(status_code=404, detail="Application not found.")
+
+    is_authorized_recruiter = is_authorized_org_user(
+        user=current_user,
+        target_org_id=app.job.organization_id if app.job else None,
+        db=db,
+        request=request,
+        required_permissions=("view_candidates",),
+    )
+    if not is_authorized_recruiter:
+        raise HTTPException(status_code=403, detail="Unauthorized to record employer view.")
+
+    if app.candidate_id == current_user.id:
+        viewed_map = _load_application_viewed_map(db, [app])
+        return {"success": True, "viewed": False, "viewed_at": viewed_map.get(str(app.id))}
+
+    created_view, viewed_at, outbox = _record_first_employer_application_view(
+        db=db,
+        app=app,
+        viewer=current_user,
+        request=request,
+    )
+    if created_view:
+        try:
+            db.commit()
+            db.refresh(app)
+        except Exception:
+            db.rollback()
+            raise
+        if app.job and app.job.organization_id:
+            await cache_service.invalidate_application_caches(
+                org_id=app.job.organization_id,
+                job_id=app.job_id,
+            )
+        flush_notification_outbox(outbox)
+
+    return {"success": True, "viewed": created_view, "viewed_at": viewed_at}
 
 
 @router.patch("/{app_id}/status", response_model=dict)

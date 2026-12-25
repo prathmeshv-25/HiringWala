@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import { apiFetch } from '../../config/api';
 import {
@@ -14,9 +15,17 @@ import Modal from '../../components/ui/Modal';
 import Input from '../../components/ui/Input';
 import Avatar from '../../components/ui/Avatar';
 import EmptyState from '../../components/ui/EmptyState';
+import { formatDateTime } from '../../utils/helpers';
+
+function toLocalDateTimeInputValue(dateObj) {
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${dateObj.getFullYear()}-${pad(dateObj.getMonth() + 1)}-${pad(dateObj.getDate())}T${pad(dateObj.getHours())}:${pad(dateObj.getMinutes())}`;
+}
 
 export default function HRInterviews() {
   const { firebaseUser, user } = useAuth();
+  const [searchParams] = useSearchParams();
+  const queryAppId = searchParams.get('applicationId');
 
   const [jobs, setJobs] = useState([]);
   const [candidates, setCandidates] = useState([]);
@@ -30,14 +39,21 @@ export default function HRInterviews() {
   // Modals
   const [showScheduleModal, setShowScheduleModal] = useState(false);
   const [evaluatingRound, setEvaluatingRound] = useState(null);
+  const [scheduleError, setScheduleError] = useState('');
+  const [evalError, setEvalError] = useState('');
 
-  // Schedule Form State
+  // Schedule Form State (localized default: tomorrow 10:00 AM local time)
   const [scheduleAppId, setScheduleAppId] = useState('');
   const [roundType, setRoundType] = useState('technical');
   const [roundName, setRoundName] = useState('Technical Coding & System Assessment');
-  const [scheduledAt, setScheduledAt] = useState(new Date(Date.now() + 86400000).toISOString().slice(0, 16));
-  const [meetingLink, setMeetingLink] = useState('https://meet.google.com/hiringwala-interview');
-  const [interviewerName, setInterviewerName] = useState(user?.name || 'Technical Recruiter');
+  const [scheduledAt, setScheduledAt] = useState(() => {
+    const d = new Date(Date.now() + 86400000);
+    d.setHours(10, 0, 0, 0);
+    return toLocalDateTimeInputValue(d);
+  });
+  const [durationMinutes, setDurationMinutes] = useState('45');
+  const [meetingLink, setMeetingLink] = useState('');
+  const [interviewerName, setInterviewerName] = useState(user?.name || '');
   const [scheduleNotes, setScheduleNotes] = useState('');
   const [isSubmittingSchedule, setIsSubmittingSchedule] = useState(false);
 
@@ -62,11 +78,15 @@ export default function HRInterviews() {
 
       const loadedCands = Array.isArray(candsRes.data) ? candsRes.data : [];
       setCandidates(loadedCands);
-      if (loadedCands.length > 0 && !scheduleAppId) {
-        setScheduleAppId(loadedCands[0].applicationId || loadedCands[0].id);
+      if (loadedCands.length > 0) {
+        if (queryAppId && loadedCands.some((c) => String(c.applicationId || c.id) === String(queryAppId))) {
+          setScheduleAppId(String(queryAppId));
+        } else if (!scheduleAppId) {
+          setScheduleAppId(loadedCands[0].applicationId || loadedCands[0].id);
+        }
       }
     } catch (_) {}
-  }, [firebaseUser, scheduleAppId]);
+  }, [firebaseUser, scheduleAppId, queryAppId]);
 
   useEffect(() => {
     fetchMetadata();
@@ -102,7 +122,30 @@ export default function HRInterviews() {
   // ── Handle Schedule Submission ──────────────────────────────
   const handleScheduleSubmit = async (e) => {
     e.preventDefault();
-    if (!scheduleAppId || !scheduledAt) return;
+    setScheduleError('');
+
+    if (!scheduleAppId || !scheduledAt) {
+      setScheduleError('Please choose a candidate and interview date/time.');
+      return;
+    }
+
+    const parsedDate = new Date(scheduledAt);
+    if (Number.isNaN(parsedDate.getTime()) || parsedDate.getTime() < Date.now() - 60000) {
+      setScheduleError('Interview date & time must be scheduled in the future.');
+      return;
+    }
+
+    const durNum = parseInt(durationMinutes, 10);
+    if (!Number.isFinite(durNum) || durNum < 15 || durNum > 240) {
+      setScheduleError('Interview duration must be between 15 and 240 minutes.');
+      return;
+    }
+
+    const linkTrimmed = (meetingLink || '').trim();
+    if (!/^https?:\/\/\S+/i.test(linkTrimmed)) {
+      setScheduleError('Please enter a valid video meeting URL starting with https:// or http://.');
+      return;
+    }
 
     setIsSubmittingSchedule(true);
     try {
@@ -114,8 +157,9 @@ export default function HRInterviews() {
             applicationId: scheduleAppId,
             roundType,
             roundName: roundName || (roundType === 'hr_managerial' ? 'HR Culture & Fit Round' : 'Technical System Round'),
-            scheduledAt,
-            meetingLink,
+            scheduledAt: parsedDate.toISOString(),
+            durationMinutes: parseInt(durationMinutes, 10) || 45,
+            meetingLink: linkTrimmed,
             interviewerName: interviewerName || user?.name || 'Recruiter Lead',
             notes: scheduleNotes,
           }),
@@ -128,7 +172,7 @@ export default function HRInterviews() {
       setActionSuccess('Interview round scheduled and candidate notified successfully!');
       setTimeout(() => setActionSuccess(''), 4000);
     } catch (err) {
-      alert(`Failed to schedule interview: ${err.message}`);
+      setScheduleError(err.message || 'Failed to schedule interview. Please check your inputs.');
     } finally {
       setIsSubmittingSchedule(false);
     }
@@ -140,12 +184,17 @@ export default function HRInterviews() {
     const interviewId = evaluatingRound?.id || evaluatingRound?.interview_id;
     if (!interviewId) return;
 
-    setIsSubmittingEval(true);
-    const t = parseFloat(techRating) || 80;
-    const c = parseFloat(commRating) || 80;
-    const p = parseFloat(probRating) || 80;
+    const t = parseFloat(techRating);
+    const c = parseFloat(commRating);
+    const p = parseFloat(probRating);
+    if ([t, c, p].some((n) => Number.isNaN(n) || n < 0 || n > 100)) {
+      setEvalError('Scores must be numeric values between 0 and 100.');
+      return;
+    }
     const overall = roundVal((t + c + p) / 3, 1);
 
+    setIsSubmittingEval(true);
+    setEvalError('');
     try {
       await apiFetch(
         `/api/interviews/${interviewId}/evaluate`,
@@ -168,7 +217,7 @@ export default function HRInterviews() {
       setActionSuccess('Interview evaluation recorded and candidate score updated!');
       setTimeout(() => setActionSuccess(''), 4000);
     } catch (err) {
-      alert(`Failed to submit evaluation: ${err.message}`);
+      setEvalError(err.message || 'Failed to submit evaluation. Please try again.');
     } finally {
       setIsSubmittingEval(false);
     }
@@ -202,9 +251,10 @@ export default function HRInterviews() {
       )}
 
       {/* Action Bar: Job Filter, Tab Switcher, Schedule CTA */}
-      <div className="flex flex-col sm:flex-row items-center justify-between gap-4 bg-white p-4 rounded-2xl border border-slate-200 shadow-xs">
-        <div className="flex items-center gap-3 w-full sm:w-auto">
+      <div className="flex flex-col lg:flex-row items-stretch lg:items-center justify-between gap-4 bg-white p-4 rounded-2xl border border-slate-200 shadow-xs">
+        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3 w-full lg:w-auto min-w-0">
           <select
+            aria-label="Filter interviews by job requisition"
             value={selectedJobId}
             onChange={(e) => setSelectedJobId(e.target.value)}
             className="px-3 py-2 text-xs bg-white border border-slate-200 rounded-xl focus:border-primary-400 focus:outline-none"
@@ -217,7 +267,11 @@ export default function HRInterviews() {
             ))}
           </select>
 
-          <div className="flex bg-slate-100 p-1 rounded-xl border border-slate-200">
+          <div
+            role="tablist"
+            aria-label="Filter interviews by round category"
+            className="flex overflow-x-auto max-w-full bg-slate-100 p-1 rounded-xl border border-slate-200"
+          >
             {[
               { id: 'all', label: 'All Rounds' },
               { id: 'technical', label: 'Technical' },
@@ -225,11 +279,14 @@ export default function HRInterviews() {
             ].map((tab) => (
               <button
                 key={tab.id}
+                type="button"
+                role="tab"
+                aria-selected={activeTab === tab.id}
                 onClick={() => setActiveTab(tab.id)}
-                className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-all ${
+                className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-all whitespace-nowrap shrink-0 cursor-pointer ${
                   activeTab === tab.id
                     ? 'bg-white text-slate-900 shadow-xs'
-                    : 'text-slate-500 hover:text-slate-900'
+                    : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
                 {tab.label}
@@ -241,7 +298,10 @@ export default function HRInterviews() {
         <Button
           variant="primary"
           icon={Plus}
-          onClick={() => setShowScheduleModal(true)}
+          onClick={() => {
+            setScheduleError('');
+            setShowScheduleModal(true);
+          }}
           disabled={candidates.length === 0}
         >
           Schedule Interview Round
@@ -293,10 +353,7 @@ export default function HRInterviews() {
               const interviewId = iv.id || iv.interview_id;
               const isCompleted = iv.status === 'completed' || iv.interview_status === 'completed';
               const dateStr = iv.scheduled_at
-                ? new Date(iv.scheduled_at).toLocaleString('en-IN', {
-                    dateStyle: 'medium',
-                    timeStyle: 'short',
-                  })
+                ? formatDateTime(iv.scheduled_at)
                 : 'Pending';
 
               return (
@@ -358,7 +415,10 @@ export default function HRInterviews() {
                           size="xs"
                           variant="primary"
                           icon={Star}
-                          onClick={() => setEvaluatingRound(iv)}
+                          onClick={() => {
+                            setEvalError('');
+                            setEvaluatingRound(iv);
+                          }}
                         >
                           Evaluate Round
                         </Button>
@@ -367,7 +427,10 @@ export default function HRInterviews() {
                           size="xs"
                           variant="outline"
                           icon={Star}
-                          onClick={() => setEvaluatingRound(iv)}
+                          onClick={() => {
+                            setEvalError('');
+                            setEvaluatingRound(iv);
+                          }}
                         >
                           Update Score
                         </Button>
@@ -385,14 +448,29 @@ export default function HRInterviews() {
       {showScheduleModal && (
         <Modal
           isOpen={showScheduleModal}
-          onClose={() => setShowScheduleModal(false)}
+          onClose={() => {
+            if (!isSubmittingSchedule) {
+              setShowScheduleModal(false);
+              setScheduleError('');
+            }
+          }}
+          loading={isSubmittingSchedule}
           title="Schedule Live Interview Round"
           size="md"
         >
           <form onSubmit={handleScheduleSubmit} className="space-y-4 text-xs">
+            {scheduleError && (
+              <div role="alert" className="p-3 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs font-medium">
+                {scheduleError}
+              </div>
+            )}
+
             <div>
-              <label className="block font-semibold text-slate-700 mb-1">Select Candidate / Application *</label>
+              <label htmlFor="interview-candidate-select" className="block font-semibold text-slate-700 mb-1">
+                Select Candidate / Application *
+              </label>
               <select
+                id="interview-candidate-select"
                 value={scheduleAppId}
                 onChange={(e) => setScheduleAppId(e.target.value)}
                 className="w-full p-2.5 bg-white border border-slate-200 rounded-xl focus:border-primary-400 focus:outline-none"
@@ -406,10 +484,13 @@ export default function HRInterviews() {
               </select>
             </div>
 
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <div>
-                <label className="block font-semibold text-slate-700 mb-1">Round Category *</label>
+                <label htmlFor="interview-round-type" className="block font-semibold text-slate-700 mb-1">
+                  Round Category *
+                </label>
                 <select
+                  id="interview-round-type"
                   value={roundType}
                   onChange={(e) => {
                     const val = e.target.value;
@@ -424,19 +505,40 @@ export default function HRInterviews() {
               </div>
 
               <div>
-                <label className="block font-semibold text-slate-700 mb-1">Date & Time *</label>
+                <label htmlFor="interview-scheduled-at" className="block font-semibold text-slate-700 mb-1">
+                  Date & Time (Local) *
+                </label>
                 <input
+                  id="interview-scheduled-at"
                   type="datetime-local"
+                  min={toLocalDateTimeInputValue(new Date())}
                   value={scheduledAt}
                   onChange={(e) => setScheduledAt(e.target.value)}
                   className="w-full p-2 bg-white border border-slate-200 rounded-xl focus:border-primary-400 focus:outline-none text-xs"
                   required
                 />
               </div>
+
+              <div>
+                <label htmlFor="interview-duration" className="block font-semibold text-slate-700 mb-1">
+                  Duration *
+                </label>
+                <select
+                  id="interview-duration"
+                  value={durationMinutes}
+                  onChange={(e) => setDurationMinutes(e.target.value)}
+                  className="w-full p-2.5 bg-white border border-slate-200 rounded-xl focus:border-primary-400 focus:outline-none"
+                >
+                  <option value="30">30 mins</option>
+                  <option value="45">45 mins</option>
+                  <option value="60">60 mins</option>
+                  <option value="90">90 mins</option>
+                </select>
+              </div>
             </div>
 
             <Input
-              label="Round Name *"
+              label="Round Name"
               value={roundName}
               onChange={(e) => setRoundName(e.target.value)}
               placeholder="e.g. Technical System & Coding Assessment"
@@ -444,7 +546,8 @@ export default function HRInterviews() {
             />
 
             <Input
-              label="Meeting Link *"
+              label="Meeting Link"
+              type="url"
               value={meetingLink}
               onChange={(e) => setMeetingLink(e.target.value)}
               placeholder="https://meet.google.com/..."
@@ -452,7 +555,7 @@ export default function HRInterviews() {
             />
 
             <Input
-              label="Interviewer Name *"
+              label="Interviewer Name"
               value={interviewerName}
               onChange={(e) => setInterviewerName(e.target.value)}
               placeholder="e.g. Sarah Jenkins (Engineering Lead)"
@@ -460,8 +563,11 @@ export default function HRInterviews() {
             />
 
             <div>
-              <label className="block font-semibold text-slate-700 mb-1">Preparation Notes / Focus Areas</label>
+              <label htmlFor="interview-schedule-notes" className="block font-semibold text-slate-700 mb-1">
+                Preparation Notes / Focus Areas
+              </label>
               <textarea
+                id="interview-schedule-notes"
                 rows={3}
                 value={scheduleNotes}
                 onChange={(e) => setScheduleNotes(e.target.value)}
@@ -471,10 +577,10 @@ export default function HRInterviews() {
             </div>
 
             <div className="flex gap-2 justify-end pt-3 border-t border-slate-100">
-              <Button type="button" variant="outline" size="sm" onClick={() => setShowScheduleModal(false)}>
+              <Button type="button" variant="outline" size="sm" onClick={() => setShowScheduleModal(false)} disabled={isSubmittingSchedule}>
                 Cancel
               </Button>
-              <Button type="submit" variant="primary" size="sm" disabled={isSubmittingSchedule}>
+              <Button type="submit" variant="primary" size="sm" loading={isSubmittingSchedule}>
                 {isSubmittingSchedule ? 'Scheduling…' : 'Schedule Round & Notify'}
               </Button>
             </div>
@@ -486,7 +592,13 @@ export default function HRInterviews() {
       {evaluatingRound && (
         <Modal
           isOpen={!!evaluatingRound}
-          onClose={() => setEvaluatingRound(null)}
+          onClose={() => {
+            if (!isSubmittingEval) {
+              setEvaluatingRound(null);
+              setEvalError('');
+            }
+          }}
+          loading={isSubmittingEval}
           title={`Evaluate Interview — ${evaluatingRound.candidate_name || 'Candidate'}`}
           size="md"
         >
@@ -496,10 +608,17 @@ export default function HRInterviews() {
               <p className="text-slate-500 text-[11px]">{evaluatingRound.job_title} • Interviewer: {evaluatingRound.interviewer_name}</p>
             </div>
 
-            <div className="grid grid-cols-3 gap-3">
+            {evalError && (
+              <div role="alert" className="p-3 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs font-medium">
+                {evalError}
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <div>
-                <label className="block font-semibold text-slate-700 mb-1">Technical (0-100) *</label>
+                <label htmlFor="eval-tech-rating" className="block font-semibold text-slate-700 mb-1">Technical (0-100) *</label>
                 <input
+                  id="eval-tech-rating"
                   type="number"
                   min="0"
                   max="100"
@@ -511,8 +630,9 @@ export default function HRInterviews() {
               </div>
 
               <div>
-                <label className="block font-semibold text-slate-700 mb-1">Communication (0-100) *</label>
+                <label htmlFor="eval-comm-rating" className="block font-semibold text-slate-700 mb-1">Communication (0-100) *</label>
                 <input
+                  id="eval-comm-rating"
                   type="number"
                   min="0"
                   max="100"
@@ -524,8 +644,9 @@ export default function HRInterviews() {
               </div>
 
               <div>
-                <label className="block font-semibold text-slate-700 mb-1">Problem Solving (0-100) *</label>
+                <label htmlFor="eval-prob-rating" className="block font-semibold text-slate-700 mb-1">Problem Solving (0-100) *</label>
                 <input
+                  id="eval-prob-rating"
                   type="number"
                   min="0"
                   max="100"
@@ -538,8 +659,9 @@ export default function HRInterviews() {
             </div>
 
             <div>
-              <label className="block font-semibold text-slate-700 mb-1">Recommendation</label>
+              <label htmlFor="eval-recommendation" className="block font-semibold text-slate-700 mb-1">Recommendation</label>
               <select
+                id="eval-recommendation"
                 value={recommendation}
                 onChange={(e) => setRecommendation(e.target.value)}
                 className="w-full p-2.5 bg-white border border-slate-200 rounded-xl"
@@ -552,8 +674,9 @@ export default function HRInterviews() {
             </div>
 
             <div>
-              <label className="block font-semibold text-slate-700 mb-1">Evaluator Notes & Feedback</label>
+              <label htmlFor="eval-notes" className="block font-semibold text-slate-700 mb-1">Evaluator Notes & Feedback</label>
               <textarea
+                id="eval-notes"
                 rows={3}
                 value={evalNotes}
                 onChange={(e) => setEvalNotes(e.target.value)}
@@ -563,10 +686,10 @@ export default function HRInterviews() {
             </div>
 
             <div className="flex gap-2 justify-end pt-3 border-t border-slate-100">
-              <Button type="button" variant="outline" size="sm" onClick={() => setEvaluatingRound(null)}>
+              <Button type="button" variant="outline" size="sm" onClick={() => setEvaluatingRound(null)} disabled={isSubmittingEval}>
                 Cancel
               </Button>
-              <Button type="submit" variant="primary" size="sm" disabled={isSubmittingEval}>
+              <Button type="submit" variant="primary" size="sm" loading={isSubmittingEval}>
                 {isSubmittingEval ? 'Submitting…' : 'Submit Evaluation & Update Application'}
               </Button>
             </div>

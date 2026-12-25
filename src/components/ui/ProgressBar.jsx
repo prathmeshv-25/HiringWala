@@ -45,7 +45,14 @@ export default function ProgressBar({
           {showPercentage && <span className="text-slate-500 font-mono ml-auto">{percentage}%</span>}
         </div>
       )}
-      <div className={`w-full bg-slate-100 rounded-full overflow-hidden ${heights[size]}`}>
+      <div
+        role="progressbar"
+        aria-valuenow={percentage}
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-label={label || 'Completion progress'}
+        className={`w-full bg-slate-100 rounded-full overflow-hidden ${heights[size]}`}
+      >
         <div
           className={`${heights[size]} ${getBarColor()} transition-all duration-500 ease-out rounded-full`}
           style={{ width: `${percentage}%` }}

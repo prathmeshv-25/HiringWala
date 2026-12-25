@@ -7,6 +7,7 @@ import { useAuth } from '../../context/AuthContext';
 import { RefreshCw, AlertCircle, ArrowLeft } from 'lucide-react';
 import Button from '../../components/ui/Button';
 import { formatSalaryRange } from '../../utils/helpers';
+import { normalizeExperienceLevel } from '../../utils/jobNormalization';
 
 export default function HRCreateJob() {
   const { id } = useParams();
@@ -52,10 +53,11 @@ export default function HRCreateJob() {
             location: j.location || 'Remote',
             workplaceType: j.workplace_type || 'Hybrid',
             jobType: j.employment_type || 'Full-Time',
-            experienceLevel: j.experience_level || 'Mid Level (2-4 yrs)',
+            experienceLevel: normalizeExperienceLevel(j.experience_level),
+            salaryCurrency: j.salary_currency || 'INR',
             salaryRange:
               j.salary_min != null || j.salary_max != null
-                ? formatSalaryRange(j.salary_min, j.salary_max)
+                ? formatSalaryRange(j.salary_min, j.salary_max, j.salary_currency || 'INR')
                 : '',
             salaryMin: j.salary_min,
             salaryMax: j.salary_max,

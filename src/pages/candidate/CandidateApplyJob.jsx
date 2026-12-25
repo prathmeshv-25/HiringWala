@@ -17,7 +17,7 @@ import { formatSalaryRange } from '../../utils/helpers';
 export default function CandidateApplyJob() {
   const { jobId } = useParams();
   const navigate = useNavigate();
-  const { firebaseUser, user } = useAuth();
+  const { firebaseUser } = useAuth();
 
   // ── Job detail state ───────────────────────────────────────
   const [job, setJob] = useState(null);
@@ -74,7 +74,7 @@ export default function CandidateApplyJob() {
             job_type: j.employment_type || 'Full-time',
             salary_min: j.salary_min,
             salary_max: j.salary_max,
-            salaryRange: formatSalaryRange(j.salary_min, j.salary_max),
+            salaryRange: formatSalaryRange(j.salary_min, j.salary_max, j.salary_currency || 'INR'),
             description: j.description || '',
             requiredSkills: j.skills_required
               ? j.skills_required.split(',').map((s) => s.trim()).filter(Boolean)
@@ -184,9 +184,10 @@ export default function CandidateApplyJob() {
         });
 
         // Update profile completeness if returned by the resume upload endpoint
-        if (result.completeness) {
+        const updatedCompleteness = result.data?.completeness || result.completeness;
+        if (updatedCompleteness) {
           setCandidateProfile((prev) =>
-            prev ? { ...prev, completeness: result.completeness, resume: resData } : prev
+            prev ? { ...prev, completeness: updatedCompleteness, resume: resData } : prev
           );
         }
         setIsExtracting(false);
@@ -348,8 +349,8 @@ export default function CandidateApplyJob() {
     );
   }
 
-  const completionPct = candidateProfile?.completeness?.percentage ?? (candidateProfile ? 0 : 100);
-  const isEligible = candidateProfile?.completeness ? (candidateProfile.completeness.is_eligible && completionPct >= 85) : true;
+  const completionPct = candidateProfile?.completeness?.percentage ?? 0;
+  const isEligible = Boolean(candidateProfile?.completeness?.is_eligible && completionPct >= 85);
   const missingItems = candidateProfile?.completeness?.missing_mandatory_fields || candidateProfile?.completeness?.missing_fields || structuredError?.missing_fields || [];
 
   return (
@@ -447,7 +448,7 @@ export default function CandidateApplyJob() {
       <form onSubmit={handleSubmit} className="space-y-8">
         {/* ── Step 1: Resume Verification / Upload ── */}
         <Card padding="lg" className="space-y-6">
-          <div className="flex items-center justify-between">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
               <h3 className="text-base font-bold text-slate-900 flex items-center gap-2">
                 <FileText className="h-5 w-5 text-primary-600" />
@@ -483,7 +484,7 @@ export default function CandidateApplyJob() {
           {/* Existing Saved Resume Display */}
           {useExistingResume && extractedData && !isExtracting && (
             <div className="bg-emerald-50/70 border border-emerald-200 rounded-2xl p-5 space-y-4">
-              <div className="flex items-center justify-between">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div className="flex items-center gap-3">
                   <div className="w-10 h-10 bg-emerald-100 text-emerald-700 rounded-xl flex items-center justify-center">
                     <FileCheck className="h-5 w-5" />
@@ -511,19 +512,21 @@ export default function CandidateApplyJob() {
                 </button>
               </div>
 
-              {/* Text stats */}
-              <div className="grid grid-cols-3 gap-3">
-                {[
-                  { label: 'Pages', value: extractedData.numPages },
-                  { label: 'Words', value: extractedData.wordCount?.toLocaleString() },
-                  { label: 'Characters', value: extractedData.textLength?.toLocaleString() },
-                ].map(({ label, value }) => (
-                  <div key={label} className="p-2.5 bg-white border border-slate-200 rounded-xl text-center">
-                    <p className="text-[10px] text-slate-400 font-medium">{label}</p>
-                    <p className="text-xs font-extrabold text-slate-900 font-mono">{value ?? '—'}</p>
-                  </div>
-                ))}
-              </div>
+              {/* Text stats (only when extracted text metrics are available) */}
+              {(!extractedData.isExisting || extractedData.wordCount > 0 || extractedData.textLength > 0) && (
+                <div className="grid grid-cols-3 gap-3">
+                  {[
+                    { label: 'Pages', value: extractedData.numPages },
+                    { label: 'Words', value: extractedData.wordCount?.toLocaleString() },
+                    { label: 'Characters', value: extractedData.textLength?.toLocaleString() },
+                  ].map(({ label, value }) => (
+                    <div key={label} className="p-2.5 bg-white border border-slate-200 rounded-xl text-center">
+                      <p className="text-[10px] text-slate-400 font-medium">{label}</p>
+                      <p className="text-xs font-extrabold text-slate-900 font-mono">{value ?? '—'}</p>
+                    </div>
+                  ))}
+                </div>
+              )}
 
               {/* Raw text toggle */}
               {extractedData.rawText && (
@@ -601,7 +604,7 @@ export default function CandidateApplyJob() {
           {/* Freshly uploaded file preview */}
           {!useExistingResume && file && !isExtracting && extractedData && (
             <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4 space-y-4">
-              <div className="flex items-center justify-between">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div className="flex items-center gap-3">
                   <div className="w-10 h-10 bg-emerald-100 text-emerald-700 rounded-xl flex items-center justify-center">
                     <FileCheck className="h-5 w-5" />
@@ -660,7 +663,7 @@ export default function CandidateApplyJob() {
 
         {/* ── Step 2: Additional details ── */}
         <Card padding="lg" className="space-y-4">
-          <div className="flex items-center justify-between">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <h3 className="text-base font-bold text-slate-900">Step 2 — Application Details</h3>
             <span className="text-xs text-slate-400 font-medium">All fields optional</span>
           </div>
@@ -707,7 +710,11 @@ export default function CandidateApplyJob() {
                 </p>
                 <ul className="list-disc list-inside text-xs space-y-0.5 text-red-700">
                   {structuredError.missing_fields.map((mf, i) => (
-                    <li key={i}>{mf}</li>
+                    <li key={i}>
+                      {String(mf)
+                        .replace(/_/g, ' ')
+                        .replace(/\b\w/g, (c) => c.toUpperCase())}
+                    </li>
                   ))}
                 </ul>
                 <div className="mt-3">
@@ -724,7 +731,7 @@ export default function CandidateApplyJob() {
 
         {/* Submit bar */}
         <div className="flex items-center justify-between pt-2">
-          <Button type="button" variant="secondary" onClick={() => navigate(-1)}>
+          <Button type="button" variant="secondary" onClick={() => (window.history.length > 1 ? navigate(-1) : navigate('/candidate/jobs'))}>
             Cancel
           </Button>
 

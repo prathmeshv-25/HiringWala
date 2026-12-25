@@ -1,11 +1,12 @@
 import { Menu, Search } from 'lucide-react';
-import { useInRouterContext, useLocation } from 'react-router-dom';
+import { useInRouterContext, useLocation, useOutletContext } from 'react-router-dom';
 import NotificationPopover from '../notifications/NotificationPopover';
 
 function HeaderContent({
   title,
   subtitle,
   onMenuToggle,
+  sidebarOpen = false,
   showSearch = false,
   showNotifications,
   searchValue,
@@ -21,16 +22,19 @@ function HeaderContent({
   const hasSearch = Boolean(showSearch);
 
   return (
-    <header className="sticky top-0 z-10 bg-white/90 backdrop-blur-md border-b border-slate-200/80 px-4 sm:px-6 py-3.5">
+    <header className="sticky top-0 z-30 bg-white/95 backdrop-blur-md border-b border-slate-200/80 px-4 sm:px-6 py-3.5">
       <div className="flex items-center justify-between gap-4">
         {/* Left side: Menu toggle + Page title */}
         <div className="flex items-center gap-3 min-w-0">
           {onMenuToggle && (
             <button
+              type="button"
               onClick={onMenuToggle}
-              className="lg:hidden p-2 rounded-xl text-slate-500 hover:bg-slate-100 hover:text-slate-700 transition-colors cursor-pointer"
+              aria-label="Open navigation menu"
+              aria-expanded={Boolean(sidebarOpen)}
+              className="lg:hidden p-2 rounded-xl text-slate-600 hover:bg-slate-100 hover:text-slate-900 transition-colors cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500"
             >
-              <Menu className="h-5 w-5" />
+              <Menu className="h-5 w-5" aria-hidden="true" />
             </button>
           )}
           <div className="min-w-0">
@@ -70,8 +74,16 @@ function HeaderContent({
 
 function RouterHeader(props) {
   const location = useLocation();
+  const outletContext = useOutletContext() || {};
   const isCandidate = location?.pathname ? location.pathname.startsWith('/candidate') : false;
-  return <HeaderContent {...props} isCandidate={isCandidate} />;
+  return (
+    <HeaderContent
+      {...props}
+      onMenuToggle={props.onMenuToggle || (!isCandidate ? outletContext.onMenuToggle : undefined)}
+      sidebarOpen={props.sidebarOpen ?? outletContext.sidebarOpen}
+      isCandidate={isCandidate}
+    />
+  );
 }
 
 export default function Header(props) {

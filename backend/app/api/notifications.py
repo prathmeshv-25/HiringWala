@@ -190,7 +190,18 @@ def mark_notification_read(
     notif.is_read = True
     db.commit()
 
-    return {"success": True, "message": "Notification marked as read."}
+    unread_count = (
+        db.query(Notification)
+        .filter(Notification.user_id == current_user.id, Notification.is_read == False)
+        .count()
+    )
+
+    return {
+        "success": True,
+        "message": "Notification marked as read.",
+        "data": {"id": str(notif.id), "is_read": True, "unread_count": unread_count},
+        "unread_count": unread_count,
+    }
 
 
 @router.patch("/read-all", response_model=dict)

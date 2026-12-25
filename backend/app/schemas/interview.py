@@ -1,5 +1,6 @@
-from datetime import datetime
-from pydantic import BaseModel, Field, model_validator
+from datetime import datetime, timedelta, timezone
+from urllib.parse import urlparse
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 
 class InterviewCreateRequest(BaseModel):
@@ -7,10 +8,40 @@ class InterviewCreateRequest(BaseModel):
     roundName: str = Field(..., min_length=2)
     roundType: str = "technical"
     scheduledAt: datetime
-    durationMinutes: int = 45
+    durationMinutes: int = Field(default=45, ge=15, le=240)
     meetingLink: str | None = None
     interviewerName: str | None = None
     notes: str | None = None
+
+    @field_validator("roundName")
+    @classmethod
+    def validate_round_name(cls, v: str) -> str:
+        trimmed = v.strip()
+        if len(trimmed) < 2:
+            raise ValueError("Round name must be at least 2 characters.")
+        return trimmed
+
+    @field_validator("scheduledAt")
+    @classmethod
+    def validate_scheduled_at_future(cls, v: datetime) -> datetime:
+        dt = v if v.tzinfo is not None else v.replace(tzinfo=timezone.utc)
+        now = datetime.now(timezone.utc)
+        if dt < now - timedelta(minutes=5):
+            raise ValueError("Interview date and time must be scheduled in the future.")
+        return dt
+
+    @field_validator("meetingLink")
+    @classmethod
+    def validate_meeting_link(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
+        trimmed = v.strip()
+        if not trimmed:
+            return None
+        parsed = urlparse(trimmed)
+        if parsed.scheme.lower() not in {"http", "https"} or not parsed.netloc:
+            raise ValueError("Meeting link must be a valid URL starting with https:// or http://.")
+        return trimmed
 
     @model_validator(mode="before")
     @classmethod
@@ -24,6 +55,10 @@ class InterviewCreateRequest(BaseModel):
                 data["roundType"] = data["round_type"]
             if "scheduled_at" in data and not data.get("scheduledAt"):
                 data["scheduledAt"] = data["scheduled_at"]
+            if "duration_minutes" in data and data.get("durationMinutes") is None:
+                data["durationMinutes"] = data["duration_minutes"]
+            if "meeting_link" in data and not data.get("meetingLink"):
+                data["meetingLink"] = data["meeting_link"]
         return data
 
 

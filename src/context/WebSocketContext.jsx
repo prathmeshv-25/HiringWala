@@ -3,6 +3,12 @@ import { useAuth } from './AuthContext';
 import { apiFetch } from '../config/api';
 import { getWsUrl } from '../utils/websocketUrl';
 import { createWebSocketTicketConnector } from '../utils/websocketClient';
+import {
+  isNotificationUnread,
+  performDeleteNotification,
+  performMarkAllNotificationsRead,
+  performMarkNotificationRead,
+} from '../utils/notificationReadState';
 
 export { getWsUrl };
 
@@ -14,31 +20,118 @@ export function WebSocketProvider({ children }) {
   const [unreadCount, setUnreadCount] = useState(0);
   const [lastEvent, setLastEvent] = useState(null);
   const [notifications, setNotifications] = useState([]);
+  const [notificationsTotal, setNotificationsTotal] = useState(0);
+  const [notificationsLoading, setNotificationsLoading] = useState(false);
+  const [notificationsError, setNotificationsError] = useState('');
 
   const connectorRef = useRef(null);
   const isAuthenticatedRef = useRef(isAuthenticated);
   const lastSyncTimestampRef = useRef(null);
   const subscribersRef = useRef(new Map());
   const seenNotificationIdsRef = useRef(new Set());
+  const notificationsRef = useRef([]);
+  const unreadCountRef = useRef(0);
+  const notificationsTotalRef = useRef(0);
+  const serverSyncSeqRef = useRef(0);
+  const markingReadInFlightRef = useRef(new Map());
+  const deletingInFlightRef = useRef(new Map());
+
+  useEffect(() => {
+    notificationsRef.current = notifications;
+  }, [notifications]);
+
+  useEffect(() => {
+    unreadCountRef.current = unreadCount;
+  }, [unreadCount]);
+
+  useEffect(() => {
+    notificationsTotalRef.current = notificationsTotal;
+  }, [notificationsTotal]);
+
+  const applyNotificationsState = useCallback((updater) => {
+    const next = typeof updater === 'function' ? updater(notificationsRef.current) : updater;
+    const normalized = Array.isArray(next) ? next : [];
+    notificationsRef.current = normalized;
+    setNotifications(normalized);
+    return normalized;
+  }, []);
+
+  const applyUnreadCountState = useCallback((updater, { bumpServerSeq = false } = {}) => {
+    const rawNext = typeof updater === 'function' ? updater(unreadCountRef.current) : updater;
+    const next = Math.max(0, Number(rawNext || 0));
+    unreadCountRef.current = next;
+    if (bumpServerSeq) {
+      serverSyncSeqRef.current += 1;
+    }
+    setUnreadCount(next);
+    return next;
+  }, []);
+
+  const applyNotificationsTotalState = useCallback((updater) => {
+    const rawNext = typeof updater === 'function' ? updater(notificationsTotalRef.current) : updater;
+    const next = Math.max(0, Number(rawNext || 0));
+    notificationsTotalRef.current = next;
+    setNotificationsTotal(next);
+    return next;
+  }, []);
 
   // Fetch initial notifications and unread count via REST
-  const refreshNotificationsFromApi = useCallback(async () => {
+  const refreshNotificationsFromApi = useCallback(async ({ preserveError = false } = {}) => {
     if (!isAuthenticated) return;
+    setNotificationsLoading(true);
+    if (!preserveError) {
+      setNotificationsError('');
+    }
     try {
       const res = await apiFetch('/api/notifications?limit=30');
       if (res && res.success && Array.isArray(res.data)) {
         res.data.forEach((n) => {
           if (n?.id) seenNotificationIdsRef.current.add(n.id);
         });
-        setNotifications(res.data);
+        applyNotificationsState(res.data);
+        if (typeof res.total_count === 'number') {
+          applyNotificationsTotalState(res.total_count);
+        } else {
+          applyNotificationsTotalState(res.data.length);
+        }
         if (typeof res.unread_count === 'number') {
-          setUnreadCount(res.unread_count);
+          applyUnreadCountState(res.unread_count, { bumpServerSeq: true });
         }
       }
-    } catch {
-      // Non-blocking
+    } catch (err) {
+      if (!preserveError) {
+        setNotificationsError(err?.message || 'Unable to load notifications.');
+      }
+    } finally {
+      setNotificationsLoading(false);
     }
-  }, [isAuthenticated]);
+  }, [applyNotificationsState, applyNotificationsTotalState, applyUnreadCountState, isAuthenticated]);
+
+  const loadMoreNotifications = useCallback(async () => {
+    if (!isAuthenticated) return;
+    setNotificationsLoading(true);
+    setNotificationsError('');
+    try {
+      const offset = notificationsRef.current.length;
+      const res = await apiFetch(`/api/notifications?limit=30&offset=${offset}`);
+      if (res && res.success && Array.isArray(res.data)) {
+        res.data.forEach((n) => {
+          if (n?.id) seenNotificationIdsRef.current.add(n.id);
+        });
+        applyNotificationsState((prev) => {
+          const existing = new Set(prev.map((item) => item.id));
+          return [...prev, ...res.data.filter((item) => !existing.has(item.id))];
+        });
+        if (typeof res.total_count === 'number') {
+          applyNotificationsTotalState(res.total_count);
+        }
+      }
+    } catch (err) {
+      setNotificationsError(err?.message || 'Unable to load older notifications.');
+    } finally {
+      setNotificationsLoading(false);
+    }
+  }, [applyNotificationsState, applyNotificationsTotalState, isAuthenticated]);
 
   // Request missed events after reconnect
   const syncMissedEvents = useCallback(async () => {
@@ -53,20 +146,23 @@ export function WebSocketProvider({ children }) {
         const query = since ? `?since=${encodeURIComponent(since)}` : '';
         const res = await apiFetch(`/api/notifications/sync${query}`);
         if (res && res.success && Array.isArray(res.data)) {
-          setNotifications((prev) => {
+          res.data.forEach((n) => {
+            if (n?.id) seenNotificationIdsRef.current.add(n.id);
+          });
+          applyNotificationsState((prev) => {
             const existingIds = new Set(prev.map((n) => n.id));
             const fresh = res.data.filter((n) => !existingIds.has(n.id));
             return [...fresh, ...prev];
           });
           if (typeof res.unread_count === 'number') {
-            setUnreadCount(res.unread_count);
+            applyUnreadCountState(res.unread_count, { bumpServerSeq: true });
           }
         }
       } catch {
         // Non-blocking
       }
     }
-  }, []);
+  }, [applyNotificationsState, applyUnreadCountState]);
 
   // Subscribe to specific real-time event types
   const subscribe = useCallback((eventType, callback) => {
@@ -100,41 +196,72 @@ export function WebSocketProvider({ children }) {
     }
   }, []);
 
-  // Mark a single notification as read
+  // Mark a single notification as read cleanly via synchronized state + REST + WS
   const markAsRead = useCallback(async (notifId) => {
-    // Optimistic local update
-    setNotifications((prev) =>
-      prev.map((n) => (n.id === notifId ? { ...n, is_read: true, read: true } : n))
-    );
-    setUnreadCount((c) => Math.max(0, c - 1));
-
-    // Try over WS first cleanly
-    connectorRef.current?.sendJson({
-      type: 'mark_read',
-      notification_id: notifId,
+    return performMarkNotificationRead({
+      notifId,
+      notificationsRef,
+      unreadCountRef,
+      serverSyncSeqRef,
+      inFlightMap: markingReadInFlightRef.current,
+      setNotifications: applyNotificationsState,
+      setUnreadCount: applyUnreadCountState,
+      setNotificationsError,
+      persistMarkRead: (id) => apiFetch(`/api/notifications/${id}/read`, { method: 'PATCH' }),
+      sendWsMarkRead: (id) =>
+        connectorRef.current?.sendJson({
+          type: 'mark_read',
+          notification_id: id,
+        }),
+      refreshNotifications: refreshNotificationsFromApi,
     });
+  }, [applyNotificationsState, applyUnreadCountState, refreshNotificationsFromApi]);
 
-    // Persist via REST
-    try {
-      await apiFetch(`/api/notifications/${notifId}/read`, { method: 'PATCH' });
-    } catch {
-      // Non-blocking
-    }
-  }, []);
-
-  // Mark all notifications as read
+  // Mark all notifications as read cleanly with synchronous ref tracking & rollback
   const markAllAsRead = useCallback(async () => {
-    setNotifications((prev) =>
-      prev.map((n) => ({ ...n, is_read: true, read: true }))
-    );
-    setUnreadCount(0);
+    return performMarkAllNotificationsRead({
+      notificationsRef,
+      unreadCountRef,
+      serverSyncSeqRef,
+      setNotifications: applyNotificationsState,
+      setUnreadCount: applyUnreadCountState,
+      setNotificationsError,
+      persistMarkAll: () => apiFetch('/api/notifications/read-all', { method: 'PATCH' }),
+      refreshNotifications: refreshNotificationsFromApi,
+    });
+  }, [applyNotificationsState, applyUnreadCountState, refreshNotificationsFromApi]);
 
+  const clearReadNotifications = useCallback(async () => {
+    setNotificationsError('');
     try {
-      await apiFetch('/api/notifications/read-all', { method: 'PATCH' });
-    } catch {
-      // Non-blocking
+      const res = await apiFetch('/api/notifications/clear-read', { method: 'DELETE' });
+      applyNotificationsState((prev) =>
+        prev.filter((n) => isNotificationUnread(n))
+      );
+      if (typeof res?.deleted_count === 'number') {
+        applyNotificationsTotalState((t) => Math.max(0, t - res.deleted_count));
+      }
+    } catch (err) {
+      setNotificationsError(err?.message || 'Unable to clear read notifications.');
     }
-  }, []);
+  }, [applyNotificationsState, applyNotificationsTotalState]);
+
+  const deleteNotification = useCallback(async (notifId) => {
+    return performDeleteNotification({
+      notifId,
+      notificationsRef,
+      unreadCountRef,
+      notificationsTotalRef,
+      serverSyncSeqRef,
+      inFlightDeleteMap: deletingInFlightRef.current,
+      setNotifications: applyNotificationsState,
+      setUnreadCount: applyUnreadCountState,
+      setNotificationsTotal: applyNotificationsTotalState,
+      setNotificationsError,
+      persistDelete: (id) => apiFetch(`/api/notifications/${id}`, { method: 'DELETE' }),
+      refreshNotifications: refreshNotificationsFromApi,
+    });
+  }, [applyNotificationsState, applyNotificationsTotalState, applyUnreadCountState, refreshNotificationsFromApi]);
 
   const handleIncomingMessage = useCallback((event) => {
     try {
@@ -148,7 +275,7 @@ export function WebSocketProvider({ children }) {
       // Connection handshake ack
       if (type === 'connection_established') {
         if (data && typeof data.unread_notifications_count === 'number') {
-          setUnreadCount(data.unread_notifications_count);
+          applyUnreadCountState(data.unread_notifications_count, { bumpServerSeq: true });
         }
       }
 
@@ -161,11 +288,14 @@ export function WebSocketProvider({ children }) {
         if (notifId) {
           seenNotificationIdsRef.current.add(notifId);
         }
-        setNotifications((prev) => {
-          if (notifId && prev.some((n) => n.id === notifId)) return prev;
-          return [data, ...prev];
-        });
-        setUnreadCount((c) => c + 1);
+        const alreadyInList = notifId && notificationsRef.current.some((n) => n?.id === notifId);
+        if (!alreadyInList && data) {
+          applyNotificationsState((prev) => [data, ...prev]);
+          applyNotificationsTotalState((t) => t + 1);
+          if (isNotificationUnread(data)) {
+            applyUnreadCountState((c) => c + 1);
+          }
+        }
         dispatchToSubscribers('new_notification', data);
       }
 
@@ -175,30 +305,32 @@ export function WebSocketProvider({ children }) {
           data.forEach((n) => {
             if (n?.id) seenNotificationIdsRef.current.add(n.id);
           });
-          setNotifications(data);
-          setUnreadCount(packet.count ?? data.length);
+          applyNotificationsState(data);
+          applyUnreadCountState(packet.count ?? data.length, { bumpServerSeq: true });
         }
       }
 
       // Missed events after reconnect
       else if (type === 'missed_events_refresh') {
         if (Array.isArray(data)) {
+          const existingIds = new Set(notificationsRef.current.map((n) => n?.id));
+          const fresh = [];
           let newUnreadAdded = 0;
           data.forEach((n) => {
-            if (n?.id && !seenNotificationIdsRef.current.has(n.id)) {
-              seenNotificationIdsRef.current.add(n.id);
-              if (!n.is_read) {
+            if (n?.id) seenNotificationIdsRef.current.add(n.id);
+            if (!n?.id || !existingIds.has(n.id)) {
+              fresh.push(n);
+              if (isNotificationUnread(n)) {
                 newUnreadAdded += 1;
               }
             }
           });
-          setNotifications((prev) => {
-            const existingIds = new Set(prev.map((n) => n.id));
-            const fresh = data.filter((n) => !existingIds.has(n.id));
-            return [...fresh, ...prev];
-          });
+          if (fresh.length > 0) {
+            applyNotificationsState((prev) => [...fresh, ...prev]);
+            applyNotificationsTotalState((t) => t + fresh.length);
+          }
           if (newUnreadAdded > 0) {
-            setUnreadCount((c) => c + newUnreadAdded);
+            applyUnreadCountState((c) => c + newUnreadAdded);
           }
         }
       }
@@ -206,21 +338,21 @@ export function WebSocketProvider({ children }) {
       // Notification read ack
       else if (type === 'notification_marked_read') {
         const notifId = packet.notification_id;
-        setNotifications((prev) =>
-          prev.map((n) => (n.id === notifId ? { ...n, is_read: true, read: true } : n))
+        applyNotificationsState((prev) =>
+          prev.map((n) => (n.id === notifId ? { ...n, is_read: true, read: true, isRead: true } : n))
         );
       }
 
       // Dispatch any general workflow events (application_created, application_status_updated, interview_scheduled, etc.)
       dispatchToSubscribers(type, data);
 
-      if (type === 'application_created') {
+      if (['application_created', 'application_status_updated', 'interview_scheduled', 'offer_issued'].includes(type)) {
         refreshNotificationsFromApi();
       }
     } catch (parseErr) {
       console.warn('Failed to parse incoming WebSocket message:', parseErr);
     }
-  }, [dispatchToSubscribers, refreshNotificationsFromApi]);
+  }, [applyNotificationsState, applyNotificationsTotalState, applyUnreadCountState, dispatchToSubscribers, refreshNotificationsFromApi]);
 
   const getConnector = useCallback(() => {
     if (!connectorRef.current) {
@@ -284,24 +416,35 @@ export function WebSocketProvider({ children }) {
     } else {
       connector.disconnect();
       seenNotificationIdsRef.current.clear();
+      markingReadInFlightRef.current.clear();
+      deletingInFlightRef.current.clear();
+      serverSyncSeqRef.current = 0;
       setIsConnected(false);
-      setNotifications([]);
-      setUnreadCount(0);
+      applyNotificationsState([]);
+      applyUnreadCountState(0);
+      applyNotificationsTotalState(0);
+      setNotificationsError('');
     }
 
     return () => {
       connector.disconnect();
     };
-  }, [isAuthenticated, getConnector, refreshNotificationsFromApi]);
+  }, [isAuthenticated, getConnector, refreshNotificationsFromApi, applyNotificationsState, applyUnreadCountState, applyNotificationsTotalState]);
 
   const value = {
     isConnected,
     unreadCount,
     lastEvent,
     notifications,
+    notificationsTotal,
+    notificationsLoading,
+    notificationsError,
     subscribe,
     markAsRead,
     markAllAsRead,
+    clearReadNotifications,
+    deleteNotification,
+    loadMoreNotifications,
     refreshNotifications: refreshNotificationsFromApi,
     syncMissedEvents,
     reconnect: connectWs,

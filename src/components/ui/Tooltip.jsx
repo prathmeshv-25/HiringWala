@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useId, useState } from 'react';
 
 export default function Tooltip({
   text,
@@ -6,6 +6,7 @@ export default function Tooltip({
   position = 'top' // 'top' | 'bottom' | 'left' | 'right'
 }) {
   const [isVisible, setIsVisible] = useState(false);
+  const tooltipId = useId();
 
   const positions = {
     top: 'bottom-full left-1/2 -translate-x-1/2 mb-2',
@@ -19,10 +20,15 @@ export default function Tooltip({
       className="relative inline-block"
       onMouseEnter={() => setIsVisible(true)}
       onMouseLeave={() => setIsVisible(false)}
+      onFocus={() => setIsVisible(true)}
+      onBlur={() => setIsVisible(false)}
+      aria-describedby={isVisible && text ? tooltipId : undefined}
     >
       {children}
       {isVisible && text && (
         <div
+          id={tooltipId}
+          role="tooltip"
           className={`absolute ${positions[position]} z-40 px-2.5 py-1 text-xs font-medium text-white bg-slate-900 rounded-lg shadow-lg whitespace-nowrap pointer-events-none transition-opacity duration-200`}
         >
           {text}
