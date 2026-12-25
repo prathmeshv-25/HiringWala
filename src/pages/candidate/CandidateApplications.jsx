@@ -219,6 +219,9 @@ export default function CandidateApplications() {
   const { firebaseUser } = useAuth();
   const navigate = useNavigate();
   const detailPaneRef = useRef(null);
+  const mountedRef = useRef(true);
+  const loadSeqRef = useRef(0);
+  const activeTimersRef = useRef(new Set());
 
   const [applications, setApplications] = useState([]);
   const [selectedAppId, setSelectedAppId] = useState(null);
@@ -252,10 +255,12 @@ export default function CandidateApplications() {
       setLoading(false);
       return;
     }
+    const seq = ++loadSeqRef.current;
     setLoading(true);
     setError('');
     try {
       const data = await apiFetch('/api/applications/mine', {}, firebaseUser);
+      if (!mountedRef.current || seq !== loadSeqRef.current) return;
       const apps = Array.isArray(data?.data) ? data.data : [];
 
       setApplications(apps);
@@ -264,13 +269,25 @@ export default function CandidateApplications() {
         return apps.length > 0 ? apps[0].id : null;
       });
     } catch (err) {
+      if (!mountedRef.current || seq !== loadSeqRef.current) return;
       setError(err.message || 'Failed to load your applications.');
     } finally {
-      setLoading(false);
+      if (mountedRef.current && seq === loadSeqRef.current) {
+        setLoading(false);
+      }
     }
   }, [firebaseUser]);
 
-  useEffect(() => { loadApplications(); }, [loadApplications]);
+  useEffect(() => {
+    mountedRef.current = true;
+    const activeTimers = activeTimersRef.current;
+    loadApplications();
+    return () => {
+      mountedRef.current = false;
+      activeTimers.forEach(clearTimeout);
+      activeTimers.clear();
+    };
+  }, [loadApplications]);
 
   // Derived application stats (include applications viewed by HR as recruiter actions)
   const isRecruiterAction = (a) =>
@@ -341,7 +358,10 @@ export default function CandidateApplications() {
       }
       setWithdrawTarget(null);
       setWithdrawNotice(`Withdrew your application for ${jobTitle}.`);
-      setTimeout(() => setWithdrawNotice(''), 5000);
+      const t = setTimeout(() => {
+        if (mountedRef.current) setWithdrawNotice('');
+      }, 5000);
+      activeTimersRef.current.add(t);
     } catch (err) {
       setWithdrawError(err.message || 'Failed to withdraw application.');
     } finally {
@@ -998,9 +1018,17 @@ export default function CandidateApplications() {
         <div
           role="status"
           aria-live="polite"
-          className="fixed bottom-4 right-4 z-40 rounded-xl bg-slate-900 px-4 py-2.5 text-xs font-semibold text-white shadow-lg"
+          className="fixed bottom-20 md:bottom-5 right-4 z-40 flex items-center gap-2 rounded-xl bg-slate-900 px-4 py-2.5 text-xs font-semibold text-white shadow-lg"
         >
-          {withdrawNotice}
+          <span>{withdrawNotice}</span>
+          <button
+            type="button"
+            aria-label="Dismiss withdrawal confirmation"
+            onClick={() => setWithdrawNotice('')}
+            className="text-slate-300 hover:text-white cursor-pointer"
+          >
+            <X className="h-3.5 w-3.5" aria-hidden="true" />
+          </button>
         </div>
       )}
 

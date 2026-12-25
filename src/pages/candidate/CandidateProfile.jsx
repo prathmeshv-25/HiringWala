@@ -19,7 +19,20 @@ import Badge from '../../components/ui/Badge';
 import Header from '../../components/layout/Header';
 import Avatar from '../../components/ui/Avatar';
 import Modal from '../../components/ui/Modal';
+import ConfirmDialog from '../../components/ui/ConfirmDialog';
 import CandidateAvatarModal from '../../components/candidate/CandidateAvatarModal';
+import {
+  buildPersonalProfileForm,
+  hasUnsavedProfileChanges,
+  normalizeExperienceForm,
+  validateExperienceForm,
+  normalizeProjectForm,
+  validateProjectForm,
+  normalizeCertificationForm,
+  validateCertificationForm,
+  validatePersonalProfileForm,
+  resolveProfileRefreshState,
+} from '../../utils/profileFormUtils';
 
 // ─────────────────────────────────────────────────────────────
 // Section Header
@@ -40,51 +53,150 @@ function SectionHeader({ icon: Icon, title, badge, action }) {
 // ─────────────────────────────────────────────────────────────
 // Experience Modal
 // ─────────────────────────────────────────────────────────────
-const EMPTY_EXP = { title: '', company: '', location: '', startDate: '', endDate: '', isCurrent: false, description: '' };
-
 function ExperienceModal({ initial, onSave, onClose }) {
-  const [form, setForm] = useState(initial || EMPTY_EXP);
-  const set = (k, v) => setForm(f => ({ ...f, [k]: v }));
+  const [form, setForm] = useState(() => normalizeExperienceForm(initial));
+  const [fieldErrors, setFieldErrors] = useState({});
+  const [submitError, setSubmitError] = useState('');
+  const [saving, setSaving] = useState(false);
+
+  const set = (k, v) => {
+    setForm((f) => ({ ...f, [k]: v }));
+    setFieldErrors((prev) => {
+      if (!prev[k] && !(k === 'isCurrent' && prev.endDate)) return prev;
+      const next = { ...prev };
+      delete next[k];
+      if (k === 'isCurrent') delete next.endDate;
+      return next;
+    });
+    if (submitError) setSubmitError('');
+  };
+
+  const handleSubmit = async (e) => {
+    e.preventDefault();
+    if (saving) return;
+    const validation = validateExperienceForm(form);
+    if (!validation.valid) {
+      setFieldErrors(validation.errors);
+      setSubmitError('Please fix the highlighted experience fields before saving.');
+      return;
+    }
+
+    setSaving(true);
+    setSubmitError('');
+    try {
+      await onSave(validation.sanitized);
+    } catch (err) {
+      setSubmitError(err.message || 'Unable to save work experience. Please try again.');
+    } finally {
+      setSaving(false);
+    }
+  };
 
   return (
     <Modal
       isOpen
-      onClose={onClose}
+      onClose={saving ? undefined : onClose}
+      closeDisabled={saving}
+      loading={saving}
       title={initial ? 'Edit Experience' : 'Add Experience'}
       description="Add full-time roles, internships, or part-time work history to your profile."
       size="md"
       footer={
         <>
-          <Button type="button" size="sm" variant="outline" onClick={onClose}>Cancel</Button>
-          <Button type="button" size="sm" variant="primary" icon={Save} onClick={() => onSave(form)} disabled={!form.title || !form.company || !form.startDate}>
-            Save Experience
+          <Button type="button" size="sm" variant="outline" onClick={onClose} disabled={saving}>
+            Cancel
+          </Button>
+          <Button
+            type="submit"
+            form="experience-modal-form"
+            size="sm"
+            variant="primary"
+            icon={saving ? RefreshCw : Save}
+            loading={saving}
+            disabled={saving}
+          >
+            {saving ? 'Saving…' : 'Save Experience'}
           </Button>
         </>
       }
     >
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-        <div className="sm:col-span-2">
-          <Input label="Job / Internship Title *" value={form.title} onChange={e => set('title', e.target.value)} />
-        </div>
-        <Input label="Company *" value={form.company} onChange={e => set('company', e.target.value)} />
-        <Input label="Location (Optional)" value={form.location} onChange={e => set('location', e.target.value)} />
-        <Input label="Start Date *" type="month" value={form.startDate} onChange={e => set('startDate', e.target.value)} />
-        <div>
-          <Input label="End Date" type="month" value={form.endDate} disabled={form.isCurrent} onChange={e => set('endDate', e.target.value)} />
-          <label className="flex items-center gap-2 mt-1.5 text-xs text-slate-600 cursor-pointer">
-            <input type="checkbox" checked={form.isCurrent} onChange={e => set('isCurrent', e.target.checked)} className="accent-primary-600" />
-            Currently working here
-          </label>
-        </div>
-        <div className="sm:col-span-2">
-          <Textarea
-            label="Description (Optional)"
-            rows={3}
-            value={form.description}
-            onChange={e => set('description', e.target.value)}
+      <form id="experience-modal-form" onSubmit={handleSubmit} className="space-y-3" noValidate>
+        {submitError && (
+          <div role="alert" className="p-3 bg-red-50 border border-red-200 rounded-xl text-xs font-medium text-red-800 flex items-start gap-2">
+            <AlertCircle className="h-4 w-4 text-red-600 shrink-0 mt-0.5" aria-hidden="true" />
+            <span>{submitError}</span>
+          </div>
+        )}
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div className="sm:col-span-2">
+            <Input
+              label="Job / Internship Title"
+              required
+              disabled={saving}
+              error={fieldErrors.title}
+              value={form.title}
+              onChange={(e) => set('title', e.target.value)}
+              placeholder="e.g. Software Engineer Intern"
+            />
+          </div>
+          <Input
+            label="Company"
+            required
+            disabled={saving}
+            error={fieldErrors.company}
+            value={form.company}
+            onChange={(e) => set('company', e.target.value)}
+            placeholder="e.g. Acme Tech"
           />
+          <Input
+            label="Location"
+            helperText="Optional"
+            disabled={saving}
+            value={form.location}
+            onChange={(e) => set('location', e.target.value)}
+            placeholder="e.g. Bengaluru, Remote"
+          />
+          <Input
+            label="Start Date"
+            required
+            type="month"
+            disabled={saving}
+            error={fieldErrors.startDate}
+            value={form.startDate}
+            onChange={(e) => set('startDate', e.target.value)}
+          />
+          <div>
+            <Input
+              label="End Date"
+              type="month"
+              disabled={saving || form.isCurrent}
+              error={fieldErrors.endDate}
+              value={form.isCurrent ? '' : form.endDate}
+              onChange={(e) => set('endDate', e.target.value)}
+            />
+            <label className="flex items-center gap-2 mt-1.5 text-xs text-slate-600 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={form.isCurrent}
+                disabled={saving}
+                onChange={(e) => set('isCurrent', e.target.checked)}
+                className="accent-primary-600"
+              />
+              Currently working here
+            </label>
+          </div>
+          <div className="sm:col-span-2">
+            <Textarea
+              label="Description"
+              helperText="Optional • Summarize key responsibilities or measurable impact"
+              rows={3}
+              disabled={saving}
+              value={form.description}
+              onChange={(e) => set('description', e.target.value)}
+            />
+          </div>
         </div>
-      </div>
+      </form>
     </Modal>
   );
 }
@@ -92,42 +204,123 @@ function ExperienceModal({ initial, onSave, onClose }) {
 // ─────────────────────────────────────────────────────────────
 // Project Modal
 // ─────────────────────────────────────────────────────────────
-const EMPTY_PROJ = { title: '', description: '', techStack: '', repoUrl: '', demoUrl: '' };
-
 function ProjectModal({ initial, onSave, onClose }) {
-  const [form, setForm] = useState(initial || EMPTY_PROJ);
-  const set = (k, v) => setForm(f => ({ ...f, [k]: v }));
+  const [form, setForm] = useState(() => normalizeProjectForm(initial));
+  const [fieldErrors, setFieldErrors] = useState({});
+  const [submitError, setSubmitError] = useState('');
+  const [saving, setSaving] = useState(false);
+
+  const set = (k, v) => {
+    setForm((f) => ({ ...f, [k]: v }));
+    setFieldErrors((prev) => {
+      if (!prev[k]) return prev;
+      const next = { ...prev };
+      delete next[k];
+      return next;
+    });
+    if (submitError) setSubmitError('');
+  };
+
+  const handleSubmit = async (e) => {
+    e.preventDefault();
+    if (saving) return;
+    const validation = validateProjectForm(form);
+    if (!validation.valid) {
+      setFieldErrors(validation.errors);
+      setSubmitError('Please fix the highlighted project fields before saving.');
+      return;
+    }
+
+    setSaving(true);
+    setSubmitError('');
+    try {
+      await onSave(validation.sanitized);
+    } catch (err) {
+      setSubmitError(err.message || 'Unable to save project. Please try again.');
+    } finally {
+      setSaving(false);
+    }
+  };
 
   return (
     <Modal
       isOpen
-      onClose={onClose}
+      onClose={saving ? undefined : onClose}
+      closeDisabled={saving}
+      loading={saving}
       title={initial ? 'Edit Project' : 'Add Project'}
       description="Highlight personal, academic, or open-source software projects."
       size="md"
       footer={
         <>
-          <Button type="button" size="sm" variant="outline" onClick={onClose}>Cancel</Button>
-          <Button type="button" size="sm" variant="primary" icon={Save} onClick={() => onSave(form)} disabled={!form.title.trim()}>
-            Save Project
+          <Button type="button" size="sm" variant="outline" onClick={onClose} disabled={saving}>
+            Cancel
+          </Button>
+          <Button
+            type="submit"
+            form="project-modal-form"
+            size="sm"
+            variant="primary"
+            icon={saving ? RefreshCw : Save}
+            loading={saving}
+            disabled={saving}
+          >
+            {saving ? 'Saving…' : 'Save Project'}
           </Button>
         </>
       }
     >
-      <div className="space-y-3">
-        <Input label="Project Title *" value={form.title} onChange={e => set('title', e.target.value)} />
-        <Textarea
-          label="Description (Optional)"
-          rows={3}
-          value={form.description}
-          onChange={e => set('description', e.target.value)}
+      <form id="project-modal-form" onSubmit={handleSubmit} className="space-y-3" noValidate>
+        {submitError && (
+          <div role="alert" className="p-3 bg-red-50 border border-red-200 rounded-xl text-xs font-medium text-red-800 flex items-start gap-2">
+            <AlertCircle className="h-4 w-4 text-red-600 shrink-0 mt-0.5" aria-hidden="true" />
+            <span>{submitError}</span>
+          </div>
+        )}
+        <Input
+          label="Project Title"
+          required
+          disabled={saving}
+          error={fieldErrors.title}
+          value={form.title}
+          onChange={(e) => set('title', e.target.value)}
+          placeholder="e.g. Real-Time Collaborative Whiteboard"
         />
-        <Input label="Tech Stack (comma-separated)" placeholder="React, FastAPI, PostgreSQL" value={form.techStack} onChange={e => set('techStack', e.target.value)} />
+        <Textarea
+          label="Description"
+          helperText="Optional"
+          rows={3}
+          disabled={saving}
+          value={form.description}
+          onChange={(e) => set('description', e.target.value)}
+        />
+        <Input
+          label="Tech Stack"
+          helperText="Comma-separated technologies used"
+          placeholder="React, FastAPI, PostgreSQL"
+          disabled={saving}
+          value={form.techStack}
+          onChange={(e) => set('techStack', e.target.value)}
+        />
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-          <Input label="GitHub / Repo URL" placeholder="https://github.com/..." value={form.repoUrl} onChange={e => set('repoUrl', e.target.value)} />
-          <Input label="Live Demo URL" placeholder="https://..." value={form.demoUrl} onChange={e => set('demoUrl', e.target.value)} />
+          <Input
+            label="GitHub / Repo URL"
+            placeholder="https://github.com/..."
+            disabled={saving}
+            error={fieldErrors.repoUrl}
+            value={form.repoUrl}
+            onChange={(e) => set('repoUrl', e.target.value)}
+          />
+          <Input
+            label="Live Demo URL"
+            placeholder="https://..."
+            disabled={saving}
+            error={fieldErrors.demoUrl}
+            value={form.demoUrl}
+            onChange={(e) => set('demoUrl', e.target.value)}
+          />
         </div>
-      </div>
+      </form>
     </Modal>
   );
 }
@@ -135,37 +328,124 @@ function ProjectModal({ initial, onSave, onClose }) {
 // ─────────────────────────────────────────────────────────────
 // Certification Modal
 // ─────────────────────────────────────────────────────────────
-const EMPTY_CERT = { name: '', issuer: '', issueDate: '', expiryDate: '', credentialUrl: '' };
-
 function CertificationModal({ initial, onSave, onClose }) {
-  const [form, setForm] = useState(initial || EMPTY_CERT);
-  const set = (k, v) => setForm(f => ({ ...f, [k]: v }));
+  const [form, setForm] = useState(() => normalizeCertificationForm(initial));
+  const [fieldErrors, setFieldErrors] = useState({});
+  const [submitError, setSubmitError] = useState('');
+  const [saving, setSaving] = useState(false);
+
+  const set = (k, v) => {
+    setForm((f) => ({ ...f, [k]: v }));
+    setFieldErrors((prev) => {
+      if (!prev[k] && !(k === 'issueDate' && prev.expiryDate)) return prev;
+      const next = { ...prev };
+      delete next[k];
+      if (k === 'issueDate') delete next.expiryDate;
+      return next;
+    });
+    if (submitError) setSubmitError('');
+  };
+
+  const handleSubmit = async (e) => {
+    e.preventDefault();
+    if (saving) return;
+    const validation = validateCertificationForm(form);
+    if (!validation.valid) {
+      setFieldErrors(validation.errors);
+      setSubmitError('Please fix the highlighted certification fields before saving.');
+      return;
+    }
+
+    setSaving(true);
+    setSubmitError('');
+    try {
+      await onSave(validation.sanitized);
+    } catch (err) {
+      setSubmitError(err.message || 'Unable to save certification. Please try again.');
+    } finally {
+      setSaving(false);
+    }
+  };
 
   return (
     <Modal
       isOpen
-      onClose={onClose}
+      onClose={saving ? undefined : onClose}
+      closeDisabled={saving}
+      loading={saving}
       title={initial ? 'Edit Certification' : 'Add Certification'}
       description="List verified credentials, licenses, and technical certifications."
       size="md"
       footer={
         <>
-          <Button type="button" size="sm" variant="outline" onClick={onClose}>Cancel</Button>
-          <Button type="button" size="sm" variant="primary" icon={Save} onClick={() => onSave(form)} disabled={!form.name.trim()}>
-            Save Certification
+          <Button type="button" size="sm" variant="outline" onClick={onClose} disabled={saving}>
+            Cancel
+          </Button>
+          <Button
+            type="submit"
+            form="certification-modal-form"
+            size="sm"
+            variant="primary"
+            icon={saving ? RefreshCw : Save}
+            loading={saving}
+            disabled={saving}
+          >
+            {saving ? 'Saving…' : 'Save Certification'}
           </Button>
         </>
       }
     >
-      <div className="space-y-3">
-        <Input label="Certification Title *" placeholder="AWS Certified Solutions Architect" value={form.name} onChange={e => set('name', e.target.value)} />
-        <Input label="Issuing Organization" placeholder="Amazon Web Services, Coursera, Google" value={form.issuer} onChange={e => set('issuer', e.target.value)} />
+      <form id="certification-modal-form" onSubmit={handleSubmit} className="space-y-3" noValidate>
+        {submitError && (
+          <div role="alert" className="p-3 bg-red-50 border border-red-200 rounded-xl text-xs font-medium text-red-800 flex items-start gap-2">
+            <AlertCircle className="h-4 w-4 text-red-600 shrink-0 mt-0.5" aria-hidden="true" />
+            <span>{submitError}</span>
+          </div>
+        )}
+        <Input
+          label="Certification Title"
+          required
+          disabled={saving}
+          error={fieldErrors.name}
+          placeholder="AWS Certified Solutions Architect"
+          value={form.name}
+          onChange={(e) => set('name', e.target.value)}
+        />
+        <Input
+          label="Issuing Organization"
+          disabled={saving}
+          placeholder="Amazon Web Services, Coursera, Google"
+          value={form.issuer}
+          onChange={(e) => set('issuer', e.target.value)}
+        />
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-          <Input label="Issue Date" type="month" value={form.issueDate} onChange={e => set('issueDate', e.target.value)} />
-          <Input label="Expiry Date (Optional)" type="month" value={form.expiryDate} onChange={e => set('expiryDate', e.target.value)} />
+          <Input
+            label="Issue Date"
+            type="month"
+            disabled={saving}
+            error={fieldErrors.issueDate}
+            value={form.issueDate}
+            onChange={(e) => set('issueDate', e.target.value)}
+          />
+          <Input
+            label="Expiry Date"
+            helperText="Optional"
+            type="month"
+            disabled={saving}
+            error={fieldErrors.expiryDate}
+            value={form.expiryDate}
+            onChange={(e) => set('expiryDate', e.target.value)}
+          />
         </div>
-        <Input label="Credential / Verification URL" placeholder="https://www.credly.com/badges/..." value={form.credentialUrl} onChange={e => set('credentialUrl', e.target.value)} />
-      </div>
+        <Input
+          label="Credential / Verification URL"
+          placeholder="https://www.credly.com/badges/..."
+          disabled={saving}
+          error={fieldErrors.credentialUrl}
+          value={form.credentialUrl}
+          onChange={(e) => set('credentialUrl', e.target.value)}
+        />
+      </form>
     </Modal>
   );
 }
@@ -186,6 +466,30 @@ export default function CandidateProfile() {
 
   const [isEditing, setIsEditing]             = useState(false);
   const [formData, setFormData]               = useState({});
+  const [profileFieldErrors, setProfileFieldErrors] = useState({});
+  const [discardPersonalConfirm, setDiscardPersonalConfirm] = useState(false);
+  const [deleteConfirm, setDeleteConfirm]     = useState(null);
+  const [deletingEntry, setDeletingEntry]     = useState(false);
+  const [deleteEntryError, setDeleteEntryError] = useState('');
+  const mountedRef                            = useRef(true);
+  const saveSuccessTimerRef                   = useRef(null);
+  const loadSeqRef                            = useRef(0);
+  const hasLoadedOnceRef                      = useRef(false);
+  const isEditingRef                          = useRef(isEditing);
+  const formDataRef                           = useRef(formData);
+  const profileFieldErrorsRef                 = useRef(profileFieldErrors);
+
+  useEffect(() => {
+    isEditingRef.current = isEditing;
+  }, [isEditing]);
+
+  useEffect(() => {
+    formDataRef.current = formData;
+  }, [formData]);
+
+  useEffect(() => {
+    profileFieldErrorsRef.current = profileFieldErrors;
+  }, [profileFieldErrors]);
 
   // Language input state
   const [newLangName, setNewLangName]         = useState('');
@@ -207,103 +511,111 @@ export default function CandidateProfile() {
   const [reExtracting, setReExtracting]       = useState(false);
 
   // ── Load profile from authoritative backend ────────────────
-  const loadProfile = useCallback(async () => {
+  const loadProfile = useCallback(async ({ preservePersonalDraft = false, silent = false } = {}) => {
     if (!firebaseUser && !localStorage.getItem('token')) return;
-    setLoading(true);
+    const seq = ++loadSeqRef.current;
+    if (!silent && !hasLoadedOnceRef.current) {
+      setLoading(true);
+    }
     setError('');
     try {
       const data = await apiFetch('/api/candidate/profile', {}, firebaseUser);
-      setProfileData(data.data);
-      setFormData({
-        name:           data.data.name           || '',
-        email:          data.data.email          || '',
-        phone:          data.data.phone          || '',
-        college:        data.data.college        || '',
-        degree:         data.data.degree         || '',
-        graduationYear: data.data.graduationYear || '',
-        location:       data.data.location       || '',
-        about:          data.data.about          || '',
-        experienceYrs:  data.data.experienceYrs  || 0,
-        linkedinUrl:    data.data.linkedinUrl    || '',
-        githubUrl:      data.data.githubUrl      || '',
-        portfolioUrl:   data.data.portfolioUrl   || '',
-        dateOfBirth:    data.data.dateOfBirth    || data.data.date_of_birth || '',
-        gender:         data.data.gender         || '',
-        languages:      data.data.languages      || [],
+      if (!mountedRef.current || seq !== loadSeqRef.current) return;
+      hasLoadedOnceRef.current = true;
+      const refreshed = resolveProfileRefreshState({
+        nextProfile: data.data,
+        currentForm: formDataRef.current,
+        currentFieldErrors: profileFieldErrorsRef.current,
+        isEditing: isEditingRef.current,
+        preservePersonalDraft,
       });
+      setProfileData(refreshed.profileData);
+      if (!refreshed.preservedDraft) {
+        setFormData(refreshed.formData);
+        setProfileFieldErrors(refreshed.fieldErrors);
+      }
     } catch (err) {
+      if (!mountedRef.current || seq !== loadSeqRef.current) return;
       setError(err.message || 'Failed to load candidate profile.');
     } finally {
-      setLoading(false);
+      if (mountedRef.current && seq === loadSeqRef.current) {
+        setLoading(false);
+      }
     }
   }, [firebaseUser]);
 
-  useEffect(() => { loadProfile(); }, [loadProfile]);
-
   useEffect(() => {
+    mountedRef.current = true;
+    loadProfile();
     return () => {
+      mountedRef.current = false;
       if (avatarNoticeTimerRef.current) {
         clearTimeout(avatarNoticeTimerRef.current);
       }
+      if (saveSuccessTimerRef.current) {
+        clearTimeout(saveSuccessTimerRef.current);
+      }
     };
-  }, []);
+  }, [loadProfile]);
+
+  const isPersonalDirty = isEditing && hasUnsavedProfileChanges(profileData, formData);
+
+  useEffect(() => {
+    if (!isPersonalDirty || saving) return undefined;
+    const handleBeforeUnload = (e) => {
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    return () => window.removeEventListener('beforeunload', handleBeforeUnload);
+  }, [isPersonalDirty, saving]);
+
+  const handleRequestCancelEdit = () => {
+    if (saving) return;
+    if (isPersonalDirty) {
+      setDiscardPersonalConfirm(true);
+      return;
+    }
+    setIsEditing(false);
+    setFormData(buildPersonalProfileForm(profileData));
+    setProfileFieldErrors({});
+    setError('');
+  };
 
   // ── Save profile partial or full ───────────────────────────
   const handleSave = async () => {
-    const todayStr = new Date().toISOString().split('T')[0];
-    if (formData.dateOfBirth && formData.dateOfBirth > todayStr) {
-      setError('Date of birth cannot be in the future.');
+    if (saving) return;
+    const validation = validatePersonalProfileForm(formData);
+    if (!validation.valid) {
+      setProfileFieldErrors(validation.errors);
+      setError(validation.summaryError);
       return;
-    }
-    if (!formData.name || !formData.name.trim()) {
-      setError('Full name is required.');
-      return;
-    }
-    if (!formData.phone || !formData.phone.trim()) {
-      setError('Phone number is required.');
-      return;
-    }
-    if (!formData.college || !formData.college.trim()) {
-      setError('College / university name is required.');
-      return;
-    }
-    if (!formData.degree || !formData.degree.trim()) {
-      setError('Degree / branch is required.');
-      return;
-    }
-    if (!formData.about || formData.about.trim().length < 10) {
-      setError('Professional summary must be at least 10 characters.');
-      return;
-    }
-
-    const urlChecks = [
-      { key: 'linkedinUrl', label: 'LinkedIn URL' },
-      { key: 'githubUrl', label: 'GitHub URL' },
-      { key: 'portfolioUrl', label: 'Portfolio URL' },
-    ];
-    for (const { key, label } of urlChecks) {
-      const val = (formData[key] || '').trim();
-      if (val && !/^https?:\/\/.+/i.test(val)) {
-        setError(`${label} must start with https:// or http://`);
-        return;
-      }
     }
 
     setSaving(true);
     setError('');
+    setProfileFieldErrors({});
     try {
       await apiFetch('/api/candidate/profile', {
         method: 'PATCH',
         body: JSON.stringify(formData),
       }, firebaseUser);
-      await loadProfile();
+      await loadProfile({ preservePersonalDraft: false, silent: true });
+      if (!mountedRef.current) return;
       setIsEditing(false);
       setSaveSuccess(true);
-      setTimeout(() => setSaveSuccess(false), 3000);
+      if (saveSuccessTimerRef.current) clearTimeout(saveSuccessTimerRef.current);
+      saveSuccessTimerRef.current = setTimeout(() => {
+        if (mountedRef.current) setSaveSuccess(false);
+      }, 3000);
     } catch (err) {
-      setError(err.message || 'Failed to save profile changes.');
+      if (mountedRef.current) {
+        setError(err.message || 'Failed to save profile changes.');
+      }
     } finally {
-      setSaving(false);
+      if (mountedRef.current) {
+        setSaving(false);
+      }
     }
   };
 
@@ -359,10 +671,10 @@ export default function CandidateProfile() {
         method: 'POST',
         body: JSON.stringify({ skills: newItems }),
       }, firebaseUser);
-      await loadProfile();
+      await loadProfile({ preservePersonalDraft: true, silent: true });
     } catch (err) {
       setError(err.message || 'Failed to add skills.');
-      await loadProfile();
+      await loadProfile({ preservePersonalDraft: true, silent: true });
     } finally {
       setSkillSaving(false);
     }
@@ -384,10 +696,10 @@ export default function CandidateProfile() {
 
     try {
       await apiFetch(`/api/candidate/skills/${encodeURIComponent(skillIdOrName)}`, { method: 'DELETE' }, firebaseUser);
-      await loadProfile();
+      await loadProfile({ preservePersonalDraft: true, silent: true });
     } catch (err) {
       setError(err.message || 'Failed to remove skill.');
-      await loadProfile();
+      await loadProfile({ preservePersonalDraft: true, silent: true });
     }
   };
 
@@ -431,85 +743,71 @@ export default function CandidateProfile() {
 
   // ── Experience CRUD ────────────────────────────────────────
   const handleSaveExperience = async (form) => {
-    try {
-      if (form.id) {
-        await apiFetch(`/api/candidate/experience/${form.id}`, {
-          method: 'PATCH', body: JSON.stringify(form),
-        }, firebaseUser);
-      } else {
-        await apiFetch('/api/candidate/experience', {
-          method: 'POST', body: JSON.stringify(form),
-        }, firebaseUser);
-      }
-      setExpModal(null);
-      await loadProfile();
-    } catch (err) {
-      setError(err.message);
+    if (form.id) {
+      await apiFetch(`/api/candidate/experience/${form.id}`, {
+        method: 'PATCH', body: JSON.stringify(form),
+      }, firebaseUser);
+    } else {
+      await apiFetch('/api/candidate/experience', {
+        method: 'POST', body: JSON.stringify(form),
+      }, firebaseUser);
     }
-  };
-
-  const handleDeleteExp = async (expId) => {
-    try {
-      await apiFetch(`/api/candidate/experience/${expId}`, { method: 'DELETE' }, firebaseUser);
-      await loadProfile();
-    } catch (err) {
-      setError(err.message);
-    }
+    setExpModal(null);
+    await loadProfile({ preservePersonalDraft: true, silent: true });
   };
 
   // ── Projects CRUD ──────────────────────────────────────────
   const handleSaveProject = async (form) => {
-    try {
-      if (form.id) {
-        await apiFetch(`/api/candidate/projects/${form.id}`, {
-          method: 'PATCH', body: JSON.stringify(form),
-        }, firebaseUser);
-      } else {
-        await apiFetch('/api/candidate/projects', {
-          method: 'POST', body: JSON.stringify(form),
-        }, firebaseUser);
-      }
-      setProjModal(null);
-      await loadProfile();
-    } catch (err) {
-      setError(err.message);
+    if (form.id) {
+      await apiFetch(`/api/candidate/projects/${form.id}`, {
+        method: 'PATCH', body: JSON.stringify(form),
+      }, firebaseUser);
+    } else {
+      await apiFetch('/api/candidate/projects', {
+        method: 'POST', body: JSON.stringify(form),
+      }, firebaseUser);
     }
-  };
-
-  const handleDeleteProject = async (projId) => {
-    try {
-      await apiFetch(`/api/candidate/projects/${projId}`, { method: 'DELETE' }, firebaseUser);
-      await loadProfile();
-    } catch (err) {
-      setError(err.message);
-    }
+    setProjModal(null);
+    await loadProfile({ preservePersonalDraft: true, silent: true });
   };
 
   // ── Certifications CRUD ────────────────────────────────────
   const handleSaveCertification = async (form) => {
-    try {
-      if (form.id) {
-        await apiFetch(`/api/candidate/certifications/${form.id}`, {
-          method: 'PATCH', body: JSON.stringify(form),
-        }, firebaseUser);
-      } else {
-        await apiFetch('/api/candidate/certifications', {
-          method: 'POST', body: JSON.stringify(form),
-        }, firebaseUser);
-      }
-      setCertModal(null);
-      await loadProfile();
-    } catch (err) {
-      setError(err.message);
+    if (form.id) {
+      await apiFetch(`/api/candidate/certifications/${form.id}`, {
+        method: 'PATCH', body: JSON.stringify(form),
+      }, firebaseUser);
+    } else {
+      await apiFetch('/api/candidate/certifications', {
+        method: 'POST', body: JSON.stringify(form),
+      }, firebaseUser);
     }
+    setCertModal(null);
+    await loadProfile({ preservePersonalDraft: true, silent: true });
   };
 
-  const handleDeleteCertification = async (certId) => {
+  const handleRequestDeleteEntry = (type, id, label) => {
+    setDeleteEntryError('');
+    setDeleteConfirm({ type, id, label });
+  };
+
+  const handleConfirmDeleteEntry = async () => {
+    if (!deleteConfirm || deletingEntry) return;
+    setDeletingEntry(true);
+    setDeleteEntryError('');
     try {
-      await apiFetch(`/api/candidate/certifications/${certId}`, { method: 'DELETE' }, firebaseUser);
-      await loadProfile();
+      const endpointMap = {
+        experience: `/api/candidate/experience/${deleteConfirm.id}`,
+        project: `/api/candidate/projects/${deleteConfirm.id}`,
+        certification: `/api/candidate/certifications/${deleteConfirm.id}`,
+      };
+      await apiFetch(endpointMap[deleteConfirm.type], { method: 'DELETE' }, firebaseUser);
+      setDeleteConfirm(null);
+      await loadProfile({ preservePersonalDraft: true, silent: true });
     } catch (err) {
-      setError(err.message);
+      setDeleteEntryError(err.message || 'Unable to remove entry. Please try again.');
+    } finally {
+      setDeletingEntry(false);
     }
   };
 
@@ -540,7 +838,7 @@ export default function CandidateProfile() {
 
       const result = await apiUpload('/api/candidate/resume', formData, firebaseUser);
       if (result?.success) {
-        await loadProfile();
+        await loadProfile({ preservePersonalDraft: true, silent: true });
         if (result.data?.extraction_status === 'failed') {
           setResumeUploadError('Resume was uploaded, but text extraction failed. Please review your profile manually or retry.');
         }
@@ -558,7 +856,7 @@ export default function CandidateProfile() {
     setResumeUploadError('');
     try {
       await apiFetch('/api/candidate/resume/retry-extraction', { method: 'POST' }, firebaseUser);
-      await loadProfile();
+      await loadProfile({ preservePersonalDraft: true, silent: true });
     } catch (err) {
       setResumeUploadError(err.message || 'Failed to re-extract resume.');
     } finally {
@@ -619,7 +917,7 @@ export default function CandidateProfile() {
       <div className="flex flex-col items-center justify-center min-h-[400px] gap-4">
         <AlertCircle className="h-10 w-10 text-red-500" />
         <p className="text-sm text-slate-700 font-medium">{error || 'Could not load profile.'}</p>
-        <Button size="sm" variant="outline" onClick={loadProfile}>Retry</Button>
+        <Button type="button" size="sm" variant="outline" onClick={() => loadProfile()}>Retry</Button>
       </div>
     );
   }
@@ -627,7 +925,15 @@ export default function CandidateProfile() {
   const { skills = [], experience = [], projects = [], certifications = [], resume = null } = profileData;
   const candidateAvatarUrl = profileData.avatarUrl || profileData.avatar_url || null;
   const hasCandidateAvatar = Boolean(profileData.hasAvatar ?? candidateAvatarUrl);
-  const set = (k, v) => setFormData(f => ({ ...f, [k]: v }));
+  const set = (k, v) => {
+    setFormData((f) => ({ ...f, [k]: v }));
+    setProfileFieldErrors((prev) => {
+      if (!prev[k]) return prev;
+      const next = { ...prev };
+      delete next[k];
+      return next;
+    });
+  };
 
   const showTemporaryAvatarNotice = (message) => {
     if (avatarNoticeTimerRef.current) {
@@ -665,10 +971,17 @@ export default function CandidateProfile() {
 
       {/* ── Alerts ───────────────────────────────────────────── */}
       {error && (
-        <div className="flex items-center gap-3 p-4 bg-red-50 border border-red-200 rounded-2xl text-sm text-red-800 animate-fadeIn">
-          <AlertCircle className="h-5 w-5 shrink-0 text-red-600" />
+        <div role="alert" className="flex items-center gap-3 p-4 bg-red-50 border border-red-200 rounded-2xl text-sm text-red-800 animate-fadeIn">
+          <AlertCircle className="h-5 w-5 shrink-0 text-red-600" aria-hidden="true" />
           <span className="flex-1">{error}</span>
-          <button className="text-red-400 hover:text-red-700" onClick={() => setError('')}><X className="h-4 w-4" /></button>
+          <button
+            type="button"
+            aria-label="Dismiss error banner"
+            className="text-red-400 hover:text-red-700 cursor-pointer"
+            onClick={() => setError('')}
+          >
+            <X className="h-4 w-4" aria-hidden="true" />
+          </button>
         </div>
       )}
 
@@ -815,16 +1128,24 @@ export default function CandidateProfile() {
             <SectionHeader
               icon={User}
               title="Personal & Academic Information"
+              badge={isPersonalDirty ? 'Unsaved changes' : undefined}
               action={
                 isEditing ? (
                   <div className="flex gap-2">
-                    <Button size="sm" variant="outline" onClick={() => { setIsEditing(false); loadProfile(); }}>Cancel</Button>
-                    <Button size="sm" variant="success" icon={saving ? RefreshCw : Save} onClick={handleSave} disabled={saving}>
+                    <Button type="button" size="sm" variant="outline" onClick={handleRequestCancelEdit} disabled={saving}>Cancel</Button>
+                    <Button type="button" size="sm" variant="success" icon={saving ? RefreshCw : Save} onClick={handleSave} loading={saving} disabled={saving}>
                       {saving ? 'Saving…' : 'Save Details'}
                     </Button>
                   </div>
                 ) : (
-                  <Button size="sm" variant="outline" icon={Edit2} onClick={() => setIsEditing(true)}>Edit Details</Button>
+                  <Button type="button" size="sm" variant="outline" icon={Edit2} onClick={() => {
+                    setFormData(buildPersonalProfileForm(profileData));
+                    setProfileFieldErrors({});
+                    setError('');
+                    setIsEditing(true);
+                  }}>
+                    Edit Details
+                  </Button>
                 )
               }
             />
@@ -832,68 +1153,101 @@ export default function CandidateProfile() {
             {isEditing ? (
               <div className="space-y-4">
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                  <div>
-                    <Input label="Full Name *" value={formData.name} onChange={e => set('name', e.target.value)} />
-                    <span className="text-[10px] text-slate-500 font-medium">* Required for application eligibility</span>
-                  </div>
-                  <div>
-                    <Input label="Email (Verified Account)" type="email" value={formData.email} disabled />
-                    <span className="text-[10px] text-slate-500 font-medium">* Verified account email</span>
-                  </div>
-                  <div>
-                    <Input label="Contact Phone Number *" value={formData.phone} onChange={e => set('phone', e.target.value)} placeholder="+91 98765 43210" />
-                    <span className="text-[10px] text-slate-500 font-medium">* Required for HR interview contact</span>
-                  </div>
-                  <div>
-                    <Input label="Location (City, State)" value={formData.location} onChange={e => set('location', e.target.value)} placeholder="Mumbai, India" />
-                    <span className="text-[10px] text-slate-400">Optional</span>
-                  </div>
-                  <div>
-                    <Input label="College / University *" value={formData.college} onChange={e => set('college', e.target.value)} placeholder="IIT Bombay, NIT Trichy, etc." />
-                    <span className="text-[10px] text-slate-500 font-medium">* Required education institution</span>
-                  </div>
-                  <div>
-                    <Input label="Degree Program *" value={formData.degree} onChange={e => set('degree', e.target.value)} placeholder="B.Tech Computer Science, B.Sc, etc." />
-                    <span className="text-[10px] text-slate-500 font-medium">* Required degree or credential</span>
-                  </div>
-                  <div>
-                    <Input label="Graduation Year" type="number" value={formData.graduationYear} onChange={e => set('graduationYear', e.target.value)} placeholder="2026" />
-                    <span className="text-[10px] text-slate-400">Optional (e.g. 2026)</span>
-                  </div>
-                  <div>
-                    <Input label="Years of Work Experience" type="number" min={0} step={0.5} value={formData.experienceYrs} onChange={e => set('experienceYrs', e.target.value)} />
-                    <span className="text-[10px] text-teal-700 font-medium">Optional (Freshers enter 0)</span>
-                  </div>
+                  <Input
+                    label="Full Name"
+                    required
+                    error={profileFieldErrors.name}
+                    helperText="Required for application eligibility"
+                    value={formData.name}
+                    onChange={e => set('name', e.target.value)}
+                  />
+                  <Input
+                    label="Email (Verified Account)"
+                    type="email"
+                    helperText="Verified account email"
+                    value={formData.email}
+                    disabled
+                  />
+                  <Input
+                    label="Contact Phone Number"
+                    required
+                    error={profileFieldErrors.phone}
+                    helperText="Required for HR interview contact"
+                    value={formData.phone}
+                    onChange={e => set('phone', e.target.value)}
+                    placeholder="+91 98765 43210"
+                  />
+                  <Input
+                    label="Location (City, State)"
+                    helperText="Optional"
+                    value={formData.location}
+                    onChange={e => set('location', e.target.value)}
+                    placeholder="Mumbai, India"
+                  />
+                  <Input
+                    label="College / University"
+                    required
+                    error={profileFieldErrors.college}
+                    helperText="Required education institution"
+                    value={formData.college}
+                    onChange={e => set('college', e.target.value)}
+                    placeholder="IIT Bombay, NIT Trichy, etc."
+                  />
+                  <Input
+                    label="Degree Program"
+                    required
+                    error={profileFieldErrors.degree}
+                    helperText="Required degree or credential"
+                    value={formData.degree}
+                    onChange={e => set('degree', e.target.value)}
+                    placeholder="B.Tech Computer Science, B.Sc, etc."
+                  />
+                  <Input
+                    label="Graduation Year"
+                    type="number"
+                    error={profileFieldErrors.graduationYear}
+                    helperText="Optional (e.g. 2026)"
+                    value={formData.graduationYear}
+                    onChange={e => set('graduationYear', e.target.value)}
+                    placeholder="2026"
+                  />
+                  <Input
+                    label="Years of Work Experience"
+                    type="number"
+                    min={0}
+                    step={0.5}
+                    error={profileFieldErrors.experienceYrs}
+                    helperText="Optional (Freshers enter 0)"
+                    value={formData.experienceYrs}
+                    onChange={e => set('experienceYrs', e.target.value)}
+                  />
 
                   {/* Date of Birth field */}
-                  <div>
-                    <Input
-                      label="Date of Birth"
-                      type="date"
-                      max={new Date().toISOString().split('T')[0]}
-                      value={formData.dateOfBirth || ''}
-                      onChange={e => set('dateOfBirth', e.target.value)}
-                    />
-                    <span className="text-[10px] text-slate-400">Optional • Private personal data</span>
-                  </div>
+                  <Input
+                    label="Date of Birth"
+                    type="date"
+                    max={new Date().toISOString().split('T')[0]}
+                    error={profileFieldErrors.dateOfBirth}
+                    helperText="Optional • Private personal data"
+                    value={formData.dateOfBirth || ''}
+                    onChange={e => set('dateOfBirth', e.target.value)}
+                  />
 
                   {/* Gender selection */}
-                  <div>
-                    <Select
-                      label="Gender"
-                      value={formData.gender || ''}
-                      onChange={e => set('gender', e.target.value)}
-                      placeholder="Select Gender (Optional)"
-                      options={[
-                        { value: 'Male', label: 'Male' },
-                        { value: 'Female', label: 'Female' },
-                        { value: 'Non-Binary', label: 'Non-Binary' },
-                        { value: 'Prefer not to say', label: 'Prefer not to say' },
-                        { value: 'Other', label: 'Other' },
-                      ]}
-                    />
-                    <span className="text-[10px] text-slate-400">Optional • Not used in hiring decisions</span>
-                  </div>
+                  <Select
+                    label="Gender"
+                    value={formData.gender || ''}
+                    onChange={e => set('gender', e.target.value)}
+                    placeholder="Select Gender (Optional)"
+                    helperText="Optional • Not used in hiring decisions"
+                    options={[
+                      { value: 'Male', label: 'Male' },
+                      { value: 'Female', label: 'Female' },
+                      { value: 'Non-Binary', label: 'Non-Binary' },
+                      { value: 'Prefer not to say', label: 'Prefer not to say' },
+                      { value: 'Other', label: 'Other' },
+                    ]}
+                  />
                 </div>
 
                 {/* Languages Multi-Select / Tag Management */}
@@ -960,10 +1314,11 @@ export default function CandidateProfile() {
                             </span>
                             <button
                               type="button"
+                              aria-label={`Remove language ${name}`}
                               onClick={() => handleRemoveLanguage(idx)}
-                              className="text-slate-400 hover:text-red-500 ml-0.5"
+                              className="text-slate-400 hover:text-red-500 ml-0.5 cursor-pointer"
                             >
-                              <X className="h-3 w-3" />
+                              <X className="h-3 w-3" aria-hidden="true" />
                             </button>
                           </span>
                         );
@@ -972,35 +1327,47 @@ export default function CandidateProfile() {
                   </div>
                 </div>
 
-                <div>
-                  <Textarea
-                    label="Professional Summary / Bio *"
-                    rows={4}
-                    value={formData.about}
-                    onChange={e => set('about', e.target.value)}
-                    placeholder="Write a clear professional summary highlighting your key skills, background, and career focus..."
-                  />
-                  <span className="text-[10px] text-slate-500 font-medium">* Required: non-empty summary (minimum 10 characters)</span>
-                </div>
+                <Textarea
+                  label="Professional Summary / Bio"
+                  required
+                  rows={4}
+                  error={profileFieldErrors.about}
+                  helperText="Required: non-empty summary (minimum 10 characters)"
+                  value={formData.about}
+                  onChange={e => set('about', e.target.value)}
+                  placeholder="Write a clear professional summary highlighting your key skills, background, and career focus..."
+                />
 
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
-                  <div>
-                    <Input label="LinkedIn Profile URL" value={formData.linkedinUrl} onChange={e => set('linkedinUrl', e.target.value)} placeholder="https://linkedin.com/in/…" />
-                    <span className="text-[10px] text-slate-400">Optional (+3% Link bonus)</span>
-                  </div>
-                  <div>
-                    <Input label="GitHub Profile URL" value={formData.githubUrl} onChange={e => set('githubUrl', e.target.value)} placeholder="https://github.com/…" />
-                    <span className="text-[10px] text-slate-400">Optional (+3% Link bonus)</span>
-                  </div>
-                  <div>
-                    <Input label="Personal Portfolio URL" value={formData.portfolioUrl} onChange={e => set('portfolioUrl', e.target.value)} placeholder="https://yoursite.com" />
-                    <span className="text-[10px] text-slate-400">Optional (+3% Link bonus)</span>
-                  </div>
+                  <Input
+                    label="LinkedIn Profile URL"
+                    error={profileFieldErrors.linkedinUrl}
+                    helperText="Optional (+3% Link bonus)"
+                    value={formData.linkedinUrl}
+                    onChange={e => set('linkedinUrl', e.target.value)}
+                    placeholder="https://linkedin.com/in/…"
+                  />
+                  <Input
+                    label="GitHub Profile URL"
+                    error={profileFieldErrors.githubUrl}
+                    helperText="Optional (+3% Link bonus)"
+                    value={formData.githubUrl}
+                    onChange={e => set('githubUrl', e.target.value)}
+                    placeholder="https://github.com/…"
+                  />
+                  <Input
+                    label="Personal Portfolio URL"
+                    error={profileFieldErrors.portfolioUrl}
+                    helperText="Optional (+3% Link bonus)"
+                    value={formData.portfolioUrl}
+                    onChange={e => set('portfolioUrl', e.target.value)}
+                    placeholder="https://yoursite.com"
+                  />
                 </div>
 
                 {error && (
                   <div role="alert" className="p-3 bg-red-50 border border-red-200 rounded-xl text-xs font-semibold text-red-700 flex items-center gap-2">
-                    <AlertCircle className="h-4 w-4 shrink-0 text-red-600" />
+                    <AlertCircle className="h-4 w-4 shrink-0 text-red-600" aria-hidden="true" />
                     <span>{error}</span>
                   </div>
                 )}
@@ -1010,10 +1377,8 @@ export default function CandidateProfile() {
                     type="button"
                     size="sm"
                     variant="outline"
-                    onClick={() => {
-                      setIsEditing(false);
-                      setError('');
-                    }}
+                    disabled={saving}
+                    onClick={handleRequestCancelEdit}
                   >
                     Cancel
                   </Button>
@@ -1022,6 +1387,7 @@ export default function CandidateProfile() {
                     size="sm"
                     variant="primary"
                     icon={saving ? RefreshCw : Save}
+                    loading={saving}
                     disabled={saving}
                     onClick={handleSave}
                   >
@@ -1123,10 +1489,11 @@ export default function CandidateProfile() {
                     <button
                       type="button"
                       onClick={() => handleDeleteSkill(s)}
-                      className="text-primary-400 hover:text-red-500 transition-colors"
+                      className="text-primary-400 hover:text-red-500 transition-colors cursor-pointer"
+                      aria-label={`Remove skill ${s}`}
                       title="Remove skill"
                     >
-                      <X className="h-3 w-3" />
+                      <X className="h-3 w-3" aria-hidden="true" />
                     </button>
                   </span>
                 ))}
@@ -1179,16 +1546,20 @@ export default function CandidateProfile() {
                       </div>
                       <div className="flex gap-1 shrink-0">
                         <button
-                          onClick={() => setExpModal({ ...exp, startDate: exp.startDate || exp.start_date, endDate: exp.endDate || exp.end_date, isCurrent: exp.isCurrent || exp.is_current })}
-                          className="p-1.5 text-slate-400 hover:text-primary-600 hover:bg-primary-50 rounded-lg transition-colors"
+                          type="button"
+                          aria-label={`Edit experience ${exp.title}`}
+                          onClick={() => setExpModal(normalizeExperienceForm(exp))}
+                          className="p-1.5 text-slate-400 hover:text-primary-600 hover:bg-primary-50 rounded-lg transition-colors cursor-pointer"
                         >
-                          <Edit2 className="h-3.5 w-3.5" />
+                          <Edit2 className="h-3.5 w-3.5" aria-hidden="true" />
                         </button>
                         <button
-                          onClick={() => handleDeleteExp(exp.id)}
-                          className="p-1.5 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-lg transition-colors"
+                          type="button"
+                          aria-label={`Delete experience ${exp.title}`}
+                          onClick={() => handleRequestDeleteEntry('experience', exp.id, `${exp.title}${exp.company ? ` at ${exp.company}` : ''}`)}
+                          className="p-1.5 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-lg transition-colors cursor-pointer"
                         >
-                          <Trash2 className="h-3.5 w-3.5" />
+                          <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                         </button>
                       </div>
                     </div>
@@ -1220,16 +1591,20 @@ export default function CandidateProfile() {
                       <h4 className="font-bold text-slate-900 text-sm truncate">{proj.title}</h4>
                       <div className="flex gap-1 shrink-0">
                         <button
-                          onClick={() => setProjModal({ ...proj, techStack: proj.techStack || proj.tech_stack, repoUrl: proj.repoUrl || proj.repo_url, demoUrl: proj.demoUrl || proj.demo_url })}
-                          className="p-1 text-slate-400 hover:text-primary-600 transition-colors"
+                          type="button"
+                          aria-label={`Edit project ${proj.title}`}
+                          onClick={() => setProjModal(normalizeProjectForm(proj))}
+                          className="p-1 text-slate-400 hover:text-primary-600 transition-colors cursor-pointer"
                         >
-                          <Edit2 className="h-3.5 w-3.5" />
+                          <Edit2 className="h-3.5 w-3.5" aria-hidden="true" />
                         </button>
                         <button
-                          onClick={() => handleDeleteProject(proj.id)}
-                          className="p-1 text-slate-400 hover:text-red-600 transition-colors"
+                          type="button"
+                          aria-label={`Delete project ${proj.title}`}
+                          onClick={() => handleRequestDeleteEntry('project', proj.id, proj.title)}
+                          className="p-1 text-slate-400 hover:text-red-600 transition-colors cursor-pointer"
                         >
-                          <Trash2 className="h-3.5 w-3.5" />
+                          <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                         </button>
                       </div>
                     </div>
@@ -1285,16 +1660,20 @@ export default function CandidateProfile() {
                       </div>
                       <div className="flex gap-1 shrink-0">
                         <button
-                          onClick={() => setCertModal(cert)}
-                          className="p-1 text-slate-400 hover:text-primary-600 transition-colors"
+                          type="button"
+                          aria-label={`Edit certification ${cert.name}`}
+                          onClick={() => setCertModal(normalizeCertificationForm(cert))}
+                          className="p-1 text-slate-400 hover:text-primary-600 transition-colors cursor-pointer"
                         >
-                          <Edit2 className="h-3.5 w-3.5" />
+                          <Edit2 className="h-3.5 w-3.5" aria-hidden="true" />
                         </button>
                         <button
-                          onClick={() => handleDeleteCertification(cert.id)}
-                          className="p-1 text-slate-400 hover:text-red-600 transition-colors"
+                          type="button"
+                          aria-label={`Delete certification ${cert.name}`}
+                          onClick={() => handleRequestDeleteEntry('certification', cert.id, cert.name)}
+                          className="p-1 text-slate-400 hover:text-red-600 transition-colors cursor-pointer"
                         >
-                          <Trash2 className="h-3.5 w-3.5" />
+                          <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                         </button>
                       </div>
                     </div>
@@ -1573,6 +1952,54 @@ export default function CandidateProfile() {
         candidateName={profileData.name}
         onSaved={handleAvatarSaved}
         onRemoved={handleAvatarRemoved}
+      />
+
+      <ConfirmDialog
+        isOpen={Boolean(deleteConfirm)}
+        onClose={() => {
+          if (!deletingEntry) {
+            setDeleteConfirm(null);
+            setDeleteEntryError('');
+          }
+        }}
+        onConfirm={handleConfirmDeleteEntry}
+        title={
+          deleteConfirm?.type === 'experience'
+            ? 'Remove Work Experience'
+            : deleteConfirm?.type === 'project'
+            ? 'Remove Project'
+            : 'Remove Certification'
+        }
+        description={deleteConfirm ? `Remove "${deleteConfirm.label}" from your profile?` : ''}
+        consequences={[
+          'This entry will be removed from your candidate profile and recruiter dossier.',
+          'Profile completeness will be recalculated automatically.',
+        ]}
+        confirmLabel="Remove Entry"
+        cancelLabel="Keep Entry"
+        variant="danger"
+        loading={deletingEntry}
+        error={deleteEntryError}
+      />
+
+      <ConfirmDialog
+        isOpen={discardPersonalConfirm}
+        onClose={() => setDiscardPersonalConfirm(false)}
+        onConfirm={() => {
+          setDiscardPersonalConfirm(false);
+          setIsEditing(false);
+          setFormData(buildPersonalProfileForm(profileData));
+          setProfileFieldErrors({});
+          setError('');
+        }}
+        title="Discard Unsaved Profile Changes?"
+        consequences={[
+          'You have unsaved changes in Personal & Academic Information.',
+          'Discarding will restore the last saved values.',
+        ]}
+        confirmLabel="Discard Changes"
+        cancelLabel="Keep Editing"
+        variant="warning"
       />
     </div>
   );

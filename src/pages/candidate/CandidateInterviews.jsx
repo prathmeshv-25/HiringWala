@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import { apiFetch } from '../../config/api';
@@ -20,27 +20,38 @@ export default function CandidateInterviews() {
   const [interviews, setInterviews] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const mountedRef = useRef(true);
+  const loadSeqRef = useRef(0);
 
   const loadInterviews = useCallback(async () => {
+    const seq = ++loadSeqRef.current;
     setLoading(true);
     setError('');
 
     try {
       const data = await apiFetch('/api/interviews/candidate', {}, firebaseUser);
+      if (!mountedRef.current || seq !== loadSeqRef.current) return;
       if (data && data.success && Array.isArray(data.data)) {
         setInterviews(data.data);
       } else {
         setInterviews([]);
       }
     } catch (err) {
+      if (!mountedRef.current || seq !== loadSeqRef.current) return;
       setError(err.message || 'Failed to load your interview rounds.');
     } finally {
-      setLoading(false);
+      if (mountedRef.current && seq === loadSeqRef.current) {
+        setLoading(false);
+      }
     }
   }, [firebaseUser]);
 
   useEffect(() => {
+    mountedRef.current = true;
     loadInterviews();
+    return () => {
+      mountedRef.current = false;
+    };
   }, [loadInterviews]);
 
   return (
@@ -62,11 +73,11 @@ export default function CandidateInterviews() {
 
       {/* Error State */}
       {!loading && error && (
-        <div className="p-8 bg-red-50 border border-red-200 rounded-2xl text-center space-y-3 max-w-md mx-auto my-6">
-          <AlertCircle className="h-8 w-8 text-red-500 mx-auto" />
+        <div role="alert" className="p-8 bg-red-50 border border-red-200 rounded-2xl text-center space-y-3 max-w-md mx-auto my-6">
+          <AlertCircle className="h-8 w-8 text-red-500 mx-auto" aria-hidden="true" />
           <h3 className="font-bold text-red-900 text-sm">Error Loading Interviews</h3>
           <p className="text-xs text-red-700">{error}</p>
-          <Button size="sm" variant="outline" icon={RefreshCw} onClick={loadInterviews}>
+          <Button type="button" size="sm" variant="outline" icon={RefreshCw} onClick={loadInterviews}>
             Try Again
           </Button>
         </div>

@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { Link, useOutletContext } from 'react-router-dom';
 import { apiFetch } from '../../config/api';
 import {
@@ -47,12 +47,17 @@ export default function HRJobs() {
 
   const [jobToReopen, setJobToReopen] = useState(null);
   const [draftToPreview, setDraftToPreview] = useState(null);
+  const mountedRef = useRef(true);
+  const fetchSeqRef = useRef(0);
+  const activeTimersRef = useRef(new Set());
 
   const fetchJobs = useCallback(async () => {
+    const seq = ++fetchSeqRef.current;
     setLoading(true);
     setError('');
     try {
       const res = await apiFetch('/api/jobs/my');
+      if (!mountedRef.current || seq !== fetchSeqRef.current) return;
       if (res && res.success && Array.isArray(res.data)) {
         const formatted = res.data.map((j) => ({
           id: j.id,
@@ -77,17 +82,27 @@ export default function HRJobs() {
         setJobs([]);
       }
     } catch (err) {
+      if (!mountedRef.current || seq !== fetchSeqRef.current) return;
       setError(err.message || 'Failed to load organization jobs from backend.');
     } finally {
-      setLoading(false);
+      if (mountedRef.current && seq === fetchSeqRef.current) {
+        setLoading(false);
+      }
     }
   }, []);
 
   useEffect(() => {
+    mountedRef.current = true;
+    const activeTimers = activeTimersRef.current;
     const timer = setTimeout(() => {
       fetchJobs();
     }, 0);
-    return () => clearTimeout(timer);
+    return () => {
+      mountedRef.current = false;
+      clearTimeout(timer);
+      activeTimers.forEach(clearTimeout);
+      activeTimers.clear();
+    };
   }, [fetchJobs]);
 
   const handleToggleStatus = (job) => {
@@ -129,7 +144,8 @@ export default function HRJobs() {
         prev.map((j) => (j.id === jobToClose.id ? { ...j, status: 'Closed' } : j))
       );
       setActionSuccess(`Job opening "${jobToClose.title}" has been successfully closed.`);
-      setTimeout(() => setActionSuccess(''), 4500);
+      const t = setTimeout(() => { if (mountedRef.current) setActionSuccess(''); }, 4500);
+      activeTimersRef.current.add(t);
       setJobToClose(null);
       setCloseInput('');
     } catch (err) {
@@ -167,7 +183,8 @@ export default function HRJobs() {
           ? `Draft job "${jobToDelete.title}" has been deleted.`
           : `Job opening "${jobToDelete.title}" was permanently deleted.`
       );
-      setTimeout(() => setActionSuccess(''), 4500);
+      const t = setTimeout(() => { if (mountedRef.current) setActionSuccess(''); }, 4500);
+      activeTimersRef.current.add(t);
       setJobToDelete(null);
       setDeleteInput('');
     } catch (err) {
@@ -197,7 +214,8 @@ export default function HRJobs() {
         prev.map((j) => (j.id === jobToReopen.id ? { ...j, status: 'Active' } : j))
       );
       setActionSuccess(`Job opening "${jobToReopen.title}" has been reopened and set to Active.`);
-      setTimeout(() => setActionSuccess(''), 4500);
+      const t = setTimeout(() => { if (mountedRef.current) setActionSuccess(''); }, 4500);
+      activeTimersRef.current.add(t);
       setJobToReopen(null);
     } catch (err) {
       setModalError(err.message || 'Error reopening job opening.');
@@ -231,7 +249,8 @@ export default function HRJobs() {
       );
       setDraftToPreview(null);
       setActionSuccess(`Draft "${job.title}" is now live and Active for candidates.`);
-      setTimeout(() => setActionSuccess(''), 4500);
+      const t = setTimeout(() => { if (mountedRef.current) setActionSuccess(''); }, 4500);
+      activeTimersRef.current.add(t);
     } catch (err) {
       if (draftToPreview) {
         setModalError(err.message || 'Complete required fields before publishing.');
@@ -368,7 +387,7 @@ export default function HRJobs() {
         </div>
       )}
 
-      {/* Content State: Table or Empty */}
+      {/* Content State: Table, Filtered Empty, or True Empty */}
       {!loading && !error && (
         jobs.length === 0 ? (
           <EmptyState
@@ -382,6 +401,17 @@ export default function HRJobs() {
                 </Button>
               </Link>
             }
+          />
+        ) : filteredJobs.length === 0 ? (
+          <EmptyState
+            icon={Briefcase}
+            title="No matching job openings"
+            description="No requisitions match your current search or status filter."
+            actionLabel="Reset Filters"
+            onAction={() => {
+              setSearchQuery('');
+              setStatusFilter('All');
+            }}
           />
         ) : (
           <JobTable

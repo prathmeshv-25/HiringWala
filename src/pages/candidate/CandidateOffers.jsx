@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { useAuth } from '../../context/AuthContext';
 import { apiFetch } from '../../config/api';
 import {
@@ -24,27 +24,40 @@ export default function CandidateOffers() {
   const [confirmOfferAction, setConfirmOfferAction] = useState(null);
   const [declineReason, setDeclineReason] = useState('');
   const [respondError, setRespondError] = useState('');
+  const mountedRef = useRef(true);
+  const loadSeqRef = useRef(0);
+  const successTimerRef = useRef(null);
 
   const loadOffers = useCallback(async () => {
+    const seq = ++loadSeqRef.current;
     setLoading(true);
     setError('');
 
     try {
       const data = await apiFetch('/api/offers/candidate', {}, firebaseUser);
+      if (!mountedRef.current || seq !== loadSeqRef.current) return;
       if (data && data.success && Array.isArray(data.data)) {
         setOffers(data.data);
       } else {
         setOffers([]);
       }
     } catch (err) {
+      if (!mountedRef.current || seq !== loadSeqRef.current) return;
       setError(err.message || 'Failed to load your offer letters.');
     } finally {
-      setLoading(false);
+      if (mountedRef.current && seq === loadSeqRef.current) {
+        setLoading(false);
+      }
     }
   }, [firebaseUser]);
 
   useEffect(() => {
+    mountedRef.current = true;
     loadOffers();
+    return () => {
+      mountedRef.current = false;
+      if (successTimerRef.current) clearTimeout(successTimerRef.current);
+    };
   }, [loadOffers]);
 
   // ── Handle Accept / Decline Respond ───────────────────────
@@ -57,6 +70,7 @@ export default function CandidateOffers() {
       offerTitle: offer.designation || offer.job_title || 'this position',
       companyName: offer.company_name || 'the employer',
       offeredSalary: offer.offered_salary || offer.salary,
+      salaryCurrency: offer.salary_currency || 'INR',
       joiningDate: offer.joining_date,
       responseType,
     });
@@ -104,7 +118,10 @@ export default function CandidateOffers() {
       );
       setConfirmOfferAction(null);
       setDeclineReason('');
-      setTimeout(() => setResponseSuccess(''), 5000);
+      if (successTimerRef.current) clearTimeout(successTimerRef.current);
+      successTimerRef.current = setTimeout(() => {
+        if (mountedRef.current) setResponseSuccess('');
+      }, 5000);
     } catch (err) {
       setRespondError(err.message || 'Failed to update offer response.');
     } finally {
@@ -139,11 +156,11 @@ export default function CandidateOffers() {
 
       {/* Error state */}
       {!loading && error && (
-        <div className="p-8 bg-red-50 border border-red-200 rounded-2xl text-center space-y-3 max-w-md mx-auto my-6">
-          <AlertCircle className="h-8 w-8 text-red-500 mx-auto" />
+        <div role="alert" className="p-8 bg-red-50 border border-red-200 rounded-2xl text-center space-y-3 max-w-md mx-auto my-6">
+          <AlertCircle className="h-8 w-8 text-red-500 mx-auto" aria-hidden="true" />
           <h3 className="font-bold text-red-900 text-sm">Error Loading Offers</h3>
           <p className="text-xs text-red-700">{error}</p>
-          <Button size="sm" variant="outline" icon={RefreshCw} onClick={loadOffers}>
+          <Button type="button" size="sm" variant="outline" icon={RefreshCw} onClick={loadOffers}>
             Try Again
           </Button>
         </div>
@@ -307,8 +324,8 @@ export default function CandidateOffers() {
         }
         description={
           confirmOfferAction
-            ? `${confirmOfferAction.offerTitle} • ${formatSalary(confirmOfferAction.offeredSalary)}${
-                confirmOfferAction.joiningDate ? ` • Joining ${confirmOfferAction.joiningDate}` : ''
+            ? `${confirmOfferAction.offerTitle} • ${formatSalary(confirmOfferAction.offeredSalary, confirmOfferAction.salaryCurrency || 'INR')}${
+                confirmOfferAction.joiningDate ? ` • Joining ${formatDate(confirmOfferAction.joiningDate)}` : ''
               }`
             : ''
         }

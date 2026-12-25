@@ -74,6 +74,7 @@ export default function JobForm({ initialData, isEdit = false }) {
 
   const [submittingMode, setSubmittingMode] = useState(null); // null | 'Draft' | 'Active'
   const [error, setError] = useState('');
+  const [fieldErrors, setFieldErrors] = useState({});
   const [previewOpen, setPreviewOpen] = useState(false);
   const [discardDialogOpen, setDiscardDialogOpen] = useState(false);
 
@@ -158,24 +159,29 @@ export default function JobForm({ initialData, isEdit = false }) {
 
   const handleSaveJob = async (targetStatus) => {
     setError('');
+    setFieldErrors({});
+    const nextFieldErrors = {};
     const titleTrimmed = formData.title.trim();
     const descTrimmed = (formData.description || '').trim();
     const locTrimmed = (formData.location || '').trim();
 
     if (titleTrimmed.length < 2) {
-      setError('Please provide a job title (at least 2 characters).');
-      return;
+      nextFieldErrors.title = 'Please provide a job title (at least 2 characters).';
     }
 
     if (targetStatus !== 'Draft') {
       if (!locTrimmed) {
-        setError('Please specify a job location before publishing.');
-        return;
+        nextFieldErrors.location = 'Please specify a job location before publishing.';
       }
       if (descTrimmed.length < 10) {
-        setError('Please enter a job description (at least 10 characters) before publishing. You can Save as Draft if incomplete.');
-        return;
+        nextFieldErrors.description = 'Please enter a job description (at least 10 characters) before publishing. You can Save as Draft if incomplete.';
       }
+    }
+
+    if (Object.keys(nextFieldErrors).length > 0) {
+      setFieldErrors(nextFieldErrors);
+      setError(nextFieldErrors.title || nextFieldErrors.location || nextFieldErrors.description);
+      return;
     }
 
     const submitCurrency = resolveJobCurrency(formData);
@@ -384,7 +390,11 @@ export default function JobForm({ initialData, isEdit = false }) {
             label="Job Title"
             placeholder="e.g. Senior Frontend Engineer"
             value={formData.title}
-            onChange={(e) => setFormData({ ...formData, title: e.target.value })}
+            error={fieldErrors.title}
+            onChange={(e) => {
+              setFormData({ ...formData, title: e.target.value });
+              if (fieldErrors.title) setFieldErrors((p) => ({ ...p, title: undefined }));
+            }}
             required
           />
           <Input
@@ -435,7 +445,11 @@ export default function JobForm({ initialData, isEdit = false }) {
             placeholder="e.g. Bengaluru, KA"
             icon={MapPin}
             value={formData.location}
-            onChange={(e) => setFormData({ ...formData, location: e.target.value })}
+            error={fieldErrors.location}
+            onChange={(e) => {
+              setFormData({ ...formData, location: e.target.value });
+              if (fieldErrors.location) setFieldErrors((p) => ({ ...p, location: undefined }));
+            }}
           />
           <Select
             label="Experience Level"
@@ -497,10 +511,11 @@ export default function JobForm({ initialData, isEdit = false }) {
                 {skill}
                 <button
                   type="button"
+                  aria-label={`Remove skill ${skill}`}
                   onClick={() => handleRemoveSkill(skill)}
-                  className="hover:text-red-500 transition-colors"
+                  className="hover:text-red-500 transition-colors cursor-pointer"
                 >
-                  <X className="h-3.5 w-3.5" />
+                  <X className="h-3.5 w-3.5" aria-hidden="true" />
                 </button>
               </span>
             ))}
@@ -532,7 +547,11 @@ export default function JobForm({ initialData, isEdit = false }) {
           placeholder="Provide an overview of the job role, team culture, and objectives..."
           rows={5}
           value={formData.description}
-          onChange={(e) => setFormData({ ...formData, description: e.target.value })}
+          error={fieldErrors.description}
+          onChange={(e) => {
+            setFormData({ ...formData, description: e.target.value });
+            if (fieldErrors.description) setFieldErrors((p) => ({ ...p, description: undefined }));
+          }}
         />
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">

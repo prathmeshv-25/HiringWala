@@ -1,10 +1,10 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import { apiFetch } from '../../config/api';
 import {
   Trophy, Award, Sparkles, ShieldCheck, CheckCircle2, XCircle, Clock,
-  BrainCircuit, Users, Filter, ChevronRight, Check, AlertTriangle, FileText,
+  BrainCircuit, Users, Filter, ChevronRight, Check, AlertTriangle, AlertCircle, FileText,
   UserCheck, RefreshCw, Send, Star, UserX, Building2, ChevronDown, ChevronUp, Info, X
 } from 'lucide-react';
 import Header from '../../components/layout/Header';
@@ -28,7 +28,11 @@ export default function HRRankings() {
   const [leaderboard, setLeaderboard]     = useState([]);
   const [loading, setLoading]             = useState(false);
   const [jobsLoading, setJobsLoading]     = useState(true);
+  const [leaderboardError, setLeaderboardError] = useState('');
   const [expandedCardIds, setExpandedCardIds] = useState(new Set());
+  const mountedRef                        = useRef(true);
+  const loadSeqRef                        = useRef(0);
+  const successTimerRef                   = useRef(null);
 
   const toggleCardExpanded = (appId) => {
     setExpandedCardIds((prev) => {
@@ -119,28 +123,42 @@ export default function HRRankings() {
   const loadLeaderboard = useCallback(async () => {
     if (!selectedJobId) {
       setLeaderboard([]);
+      setLeaderboardError('');
       return;
     }
+    const seq = ++loadSeqRef.current;
     setLoading(true);
+    setLeaderboardError('');
 
     try {
       const result = await apiFetch(`/api/rankings/job/${selectedJobId}?stage=${stageFilter}`, {}, firebaseUser);
+      if (!mountedRef.current || seq !== loadSeqRef.current) return;
       const list = result?.leaderboard || result?.data;
       if (Array.isArray(list)) {
         const ranked = assignDenseRanks(list, { stage: stageFilter });
         setLeaderboard(ranked);
-        setLoading(false);
-        return;
+      } else {
+        setLeaderboard([]);
       }
     } catch (err) {
-      console.warn('Backend rankings API notice:', err.message);
+      if (!mountedRef.current || seq !== loadSeqRef.current) return;
+      setLeaderboard([]);
+      setLeaderboardError(err.message || 'Failed to load candidate rankings for this requisition.');
+    } finally {
+      if (mountedRef.current && seq === loadSeqRef.current) {
+        setLoading(false);
+      }
     }
-
-    setLeaderboard([]);
-    setLoading(false);
   }, [selectedJobId, stageFilter, firebaseUser]);
 
-  useEffect(() => { loadLeaderboard(); }, [loadLeaderboard]);
+  useEffect(() => {
+    mountedRef.current = true;
+    loadLeaderboard();
+    return () => {
+      mountedRef.current = false;
+      if (successTimerRef.current) clearTimeout(successTimerRef.current);
+    };
+  }, [loadLeaderboard]);
 
   // ── Handle Interview Evaluation Submit ──────────────────────
   const handleSaveEvaluation = async (e) => {
@@ -172,7 +190,10 @@ export default function HRRankings() {
       setEvaluatingApp(null);
       setEvalNotes('');
       setActionSuccess('Interview evaluation recorded and composite ranking updated.');
-      setTimeout(() => setActionSuccess(''), 4000);
+      if (successTimerRef.current) clearTimeout(successTimerRef.current);
+      successTimerRef.current = setTimeout(() => {
+        if (mountedRef.current) setActionSuccess('');
+      }, 4000);
     } catch (err) {
       setEvalError(err.message || 'Unable to save interview evaluation. Please verify permissions and try again.');
     } finally {
@@ -200,7 +221,10 @@ export default function HRRankings() {
       setDecisionApp(null);
       setDecisionNotes('');
       setActionSuccess(`Decision saved: Candidate marked as ${label}.`);
-      setTimeout(() => setActionSuccess(''), 4000);
+      if (successTimerRef.current) clearTimeout(successTimerRef.current);
+      successTimerRef.current = setTimeout(() => {
+        if (mountedRef.current) setActionSuccess('');
+      }, 4000);
     } catch (err) {
       setDecisionError(err.message || 'Failed to save HR decision. Please try again.');
     } finally {
@@ -315,24 +339,47 @@ export default function HRRankings() {
           <RefreshCw className="h-6 w-6 animate-spin text-primary-500 mr-3" />
           <span className="text-sm text-slate-500">Calculating Candidate Leaderboard & Composite Weights…</span>
         </div>
+      ) : leaderboardError ? (
+        <Card padding="lg" className="text-center py-10 space-y-3 border-red-200 bg-red-50">
+          <AlertCircle className="w-9 h-9 text-red-500 mx-auto" aria-hidden="true" />
+          <h3 className="text-base font-bold text-red-900">Unable to load candidate rankings</h3>
+          <p role="alert" className="text-xs text-red-700 max-w-md mx-auto">{leaderboardError}</p>
+          <div className="pt-1">
+            <Button type="button" variant="outline" size="sm" icon={RefreshCw} onClick={loadLeaderboard}>
+              Retry Rankings
+            </Button>
+          </div>
+        </Card>
       ) : leaderboard.length === 0 ? (
         <Card padding="lg" className="text-center py-12 space-y-3">
-          <Trophy className="w-10 h-10 text-slate-300 mx-auto" />
+          <Trophy className="w-10 h-10 text-slate-300 mx-auto" aria-hidden="true" />
           <h3 className="text-base font-bold text-slate-800">
-            {companyJobs.length === 0 ? 'No job postings found' : 'No candidate rankings yet for this filter'}
+            {companyJobs.length === 0
+              ? 'No job postings found'
+              : stageFilter !== 'all'
+              ? 'No candidates in this ranking stage'
+              : 'No candidate rankings yet for this job'}
           </h3>
           <p className="text-xs text-slate-500 max-w-md mx-auto">
             {companyJobs.length === 0
               ? 'Create a job posting to start receiving applications and calculating candidate rankings.'
+              : stageFilter !== 'all'
+              ? 'No candidates matched this stage filter. Switch back to All Candidates to view the full pipeline.'
               : 'Candidates will appear in the leaderboard as soon as applications or resumes are screened.'}
           </p>
-          {companyJobs.length === 0 && (
+          {companyJobs.length === 0 ? (
             <div className="pt-2">
               <Link to="/hr/jobs/create">
                 <Button variant="primary" size="sm">Create Job Posting</Button>
               </Link>
             </div>
-          )}
+          ) : stageFilter !== 'all' ? (
+            <div className="pt-2">
+              <Button type="button" variant="secondary" size="sm" onClick={() => setStageFilter('all')}>
+                Show All Candidates
+              </Button>
+            </div>
+          ) : null}
         </Card>
       ) : (
         <div className="space-y-4">

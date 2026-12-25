@@ -154,3 +154,37 @@ export function resolveWorkspaceSettingsForDisplay(
 
   return base;
 }
+
+/**
+ * Computes the Set of setting keys whose effective values differ from the
+ * saved server snapshot, removing keys when reverted back to saved values.
+ */
+export function computeDirtySettingsFields(currentSettings, savedSnapshot, candidateKeys) {
+  const dirty = new Set();
+  if (!currentSettings || !savedSnapshot) return dirty;
+  const keys = Array.isArray(candidateKeys) && candidateKeys.length > 0
+    ? candidateKeys
+    : Array.from(new Set([...Object.keys(savedSnapshot), ...Object.keys(currentSettings)]));
+
+  for (const key of keys) {
+    if (key === 'aiEngineStatus' || key === 'databaseStatus') continue;
+    if (currentSettings[key] !== savedSnapshot[key]) {
+      dirty.add(key);
+    }
+  }
+  return dirty;
+}
+
+export function updateDirtyFieldsForEdit(prevDirtyFields, field, nextValue, savedSnapshot) {
+  const nextDirty = new Set(prevDirtyFields instanceof Set ? prevDirtyFields : []);
+  if (savedSnapshot && field in savedSnapshot) {
+    if (nextValue === savedSnapshot[field]) {
+      nextDirty.delete(field);
+    } else {
+      nextDirty.add(field);
+    }
+  } else {
+    nextDirty.add(field);
+  }
+  return nextDirty;
+}

@@ -12,9 +12,9 @@ const Textarea = forwardRef(({
   'aria-describedby': ariaDescribedBy,
   ...props
 }, ref) => {
-  const autoId = useId();
-  const slug = label ? label.toLowerCase().replace(/\s+/g, '-') : undefined;
-  const textareaId = id || slug || autoId;
+  const autoId = useId().replace(/[^a-zA-Z0-9_-]/g, '');
+  const slug = label ? label.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') : undefined;
+  const textareaId = id || (slug ? `${slug}-${autoId}` : autoId);
   const errorId = error ? `${textareaId}-error` : undefined;
   const helperId = !error && helperText ? `${textareaId}-helper` : undefined;
   const describedBy = [ariaDescribedBy, errorId, helperId].filter(Boolean).join(' ') || undefined;

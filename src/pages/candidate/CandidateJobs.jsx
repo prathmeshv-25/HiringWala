@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useMemo } from 'react';
+import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { useLocation, useSearchParams } from 'react-router-dom';
 import { apiFetch } from '../../config/api';
 import { useAuth } from '../../context/AuthContext';
@@ -18,6 +18,8 @@ export default function CandidateJobs() {
   const [appliedJobIds, setAppliedJobIds] = useState(() => new Set());
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const mountedRef = useRef(true);
+  const fetchSeqRef = useRef(0);
 
   const [searchQuery, setSearchQuery] = useState(() => searchParams.get('q') || '');
   const [departmentFilter, setDepartmentFilter] = useState(() => searchParams.get('dept') || '');
@@ -46,6 +48,7 @@ export default function CandidateJobs() {
   }, [searchQuery, departmentFilter, jobTypeFilter, experienceFilter, workplaceFilter, locationFilter, salaryFilter, skillFilter, searchParams, setSearchParams]);
 
   const fetchJobs = useCallback(async () => {
+    const seq = ++fetchSeqRef.current;
     setLoading(true);
     setError('');
     try {
@@ -55,6 +58,7 @@ export default function CandidateJobs() {
           ? apiFetch('/api/applications/mine').catch(() => null)
           : Promise.resolve(null),
       ]);
+      if (!mountedRef.current || seq !== fetchSeqRef.current) return;
 
       if (appsRes && appsRes.success && Array.isArray(appsRes.data)) {
         setAppliedJobIds(
@@ -100,14 +104,21 @@ export default function CandidateJobs() {
         setJobs([]);
       }
     } catch (err) {
+      if (!mountedRef.current || seq !== fetchSeqRef.current) return;
       setError(err.message || 'Failed to connect to jobs catalog.');
     } finally {
-      setLoading(false);
+      if (mountedRef.current && seq === fetchSeqRef.current) {
+        setLoading(false);
+      }
     }
   }, [user?.role]);
 
   useEffect(() => {
+    mountedRef.current = true;
     fetchJobs();
+    return () => {
+      mountedRef.current = false;
+    };
   }, [fetchJobs]);
 
   const activeJobs = useMemo(() => jobs.filter((job) => job.status === 'Active'), [jobs]);
