@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { useParams, useNavigate, Link } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import { apiFetch, apiUpload } from '../../config/api';
@@ -10,9 +10,15 @@ import {
 import Card from '../../components/ui/Card';
 import Button from '../../components/ui/Button';
 import Input from '../../components/ui/Input';
+import Textarea from '../../components/ui/Textarea';
 import Badge from '../../components/ui/Badge';
 import EmptyState from '../../components/ui/EmptyState';
 import { formatSalaryRange } from '../../utils/helpers';
+import {
+  applyResumeUploadCompleteness,
+  isAuthoritativeCompleteness,
+  resolveApplicationSubmissionState,
+} from '../../utils/applyEligibilityUtils';
 
 export default function CandidateApplyJob() {
   const { jobId } = useParams();
@@ -27,7 +33,12 @@ export default function CandidateApplyJob() {
 
   // ── Candidate profile & eligibility state ───────────────────
   const [candidateProfile, setCandidateProfile] = useState(null);
+  const [profileLoadError, setProfileLoadError] = useState('');
+  const [retryingProfile, setRetryingProfile] = useState(false);
   const [structuredError, setStructuredError] = useState(null);
+  const mountedRef = useRef(true);
+  const profileSeqRef = useRef(0);
+  const retryingProfileRef = useRef(false);
 
   // ── Resume upload / selection state ─────────────────────────
   const [file, setFile] = useState(null);
@@ -48,9 +59,67 @@ export default function CandidateApplyJob() {
   const [submitted, setSubmitted] = useState(false);
   const [aiScore, setAiScore] = useState(null);
 
+  const extractedDataRef = useRef(extractedData);
+  useEffect(() => {
+    extractedDataRef.current = extractedData;
+  }, [extractedData]);
+
+  const fetchCandidateEligibility = useCallback(async ({ isRetry = false } = {}) => {
+    if (isRetry && retryingProfileRef.current) return;
+    const seq = ++profileSeqRef.current;
+    if (isRetry) {
+      retryingProfileRef.current = true;
+      setRetryingProfile(true);
+    }
+
+    try {
+      const profRes = await apiFetch('/api/candidate/profile');
+      const prof = profRes?.data || profRes?.profile;
+      if (!mountedRef.current || seq !== profileSeqRef.current) return;
+
+      if (!prof || !isAuthoritativeCompleteness(prof.completeness)) {
+        setCandidateProfile(prof || null);
+        setProfileLoadError('Profile eligibility details could not be verified. Please retry before submitting.');
+        return;
+      }
+
+      setProfileLoadError('');
+      setCandidateProfile(prof);
+
+      if (!extractedDataRef.current && (prof.resume || prof.resumeUrl)) {
+        const resObj = prof.resume || {};
+        const ext = resObj.extracted_data || {};
+        setExtractedData({
+          rawText: ext.raw_text || prof.extracted_text || '',
+          resumeUrl: resObj.download_url || prof.resumeUrl || `/api/resumes/${resObj.id}/download`,
+          resumeFilename: resObj.filename || prof.resumeFilename || 'Saved Onboarded Resume',
+          wordCount: ext.word_count || (ext.raw_text ? ext.raw_text.split(/\s+/).length : 0),
+          textLength: (ext.raw_text || '').length,
+          numPages: ext.num_pages || 1,
+          isExisting: true,
+          resumeId: resObj.id,
+        });
+        setUseExistingResume(true);
+      }
+    } catch (profErr) {
+      console.warn('Candidate profile fetch for prefill note:', profErr);
+      if (mountedRef.current && seq === profileSeqRef.current) {
+        setProfileLoadError(profErr.message || 'Unable to verify profile eligibility right now.');
+      }
+    } finally {
+      if (isRetry) {
+        retryingProfileRef.current = false;
+        if (mountedRef.current) {
+          setRetryingProfile(false);
+        }
+      }
+    }
+  }, []);
+
   // ── Fetch job details, duplicate check, and candidate profile ──
   useEffect(() => {
-    if (!jobId) return;
+    mountedRef.current = true;
+    if (!jobId) return () => { mountedRef.current = false; };
     let isMounted = true;
 
     async function loadData() {
@@ -93,32 +162,7 @@ export default function CandidateApplyJob() {
           }
         } catch (_) {}
 
-        // Fetch candidate profile to load completeness & existing primary resume
-        try {
-          const profRes = await apiFetch('/api/candidate/profile');
-          const prof = profRes?.data || profRes?.profile;
-          if (isMounted && prof) {
-            setCandidateProfile(prof);
-
-            if (prof.resume || prof.resumeUrl) {
-              const resObj = prof.resume || {};
-              const ext = resObj.extracted_data || {};
-              setExtractedData({
-                rawText: ext.raw_text || prof.extracted_text || '',
-                resumeUrl: resObj.download_url || prof.resumeUrl || `/api/resumes/${resObj.id}/download`,
-                resumeFilename: resObj.filename || prof.resumeFilename || 'Saved Onboarded Resume',
-                wordCount: ext.word_count || (ext.raw_text ? ext.raw_text.split(/\s+/).length : 0),
-                textLength: (ext.raw_text || '').length,
-                numPages: ext.num_pages || 1,
-                isExisting: true,
-                resumeId: resObj.id,
-              });
-              setUseExistingResume(true);
-            }
-          }
-        } catch (profErr) {
-          console.warn('Candidate profile fetch for prefill note:', profErr);
-        }
+        await fetchCandidateEligibility({ isRetry: false });
       } catch (err) {
         if (isMounted) {
           setJobError(err.message || 'Failed to load job details.');
@@ -131,8 +175,9 @@ export default function CandidateApplyJob() {
     loadData();
     return () => {
       isMounted = false;
+      mountedRef.current = false;
     };
-  }, [jobId]);
+  }, [jobId, fetchCandidateEligibility]);
 
   // ── File pick handler (PDF & DOCX supported) ───────────────
   const handleFileChange = (e) => {
@@ -183,13 +228,16 @@ export default function CandidateApplyJob() {
           isExisting: false,
         });
 
-        // Update profile completeness if returned by the resume upload endpoint
+        // Update profile completeness only if backend returned authoritative completeness metadata
         const updatedCompleteness = result.data?.completeness || result.completeness;
-        if (updatedCompleteness) {
-          setCandidateProfile((prev) =>
-            prev ? { ...prev, completeness: updatedCompleteness, resume: resData } : prev
-          );
-        }
+        const resolved = applyResumeUploadCompleteness({
+          prevProfile: candidateProfile,
+          prevProfileLoadError: profileLoadError,
+          resumeData: resData,
+          uploadedCompleteness: updatedCompleteness,
+        });
+        setCandidateProfile(resolved.candidateProfile);
+        setProfileLoadError(resolved.profileLoadError);
         setIsExtracting(false);
         return;
       }
@@ -205,6 +253,20 @@ export default function CandidateApplyJob() {
   // ── Submit application handler ───────────────────────────
   const handleSubmit = async (e) => {
     e.preventDefault();
+    if (submitting || retryingProfile) return;
+
+    const gate = resolveApplicationSubmissionState({
+      extractedData,
+      candidateProfile,
+      profileLoadError,
+      submitting,
+      retryingProfile,
+    });
+
+    if (!gate.hasKnownEligibility) {
+      setSubmitError(gate.blockedReason || 'Unable to verify profile eligibility. Please retry before submitting.');
+      return;
+    }
 
     if (!extractedData) {
       setSubmitError('A valid uploaded resume is mandatory before applying.');
@@ -351,20 +413,49 @@ export default function CandidateApplyJob() {
 
   const completionPct = candidateProfile?.completeness?.percentage ?? 0;
   const isEligible = Boolean(candidateProfile?.completeness?.is_eligible && completionPct >= 85);
+  const submissionGate = resolveApplicationSubmissionState({
+    extractedData,
+    candidateProfile,
+    profileLoadError,
+    submitting,
+    retryingProfile,
+  });
   const missingItems = candidateProfile?.completeness?.missing_mandatory_fields || candidateProfile?.completeness?.missing_fields || structuredError?.missing_fields || [];
 
   return (
     <div className="max-w-4xl mx-auto space-y-8">
       {/* Back button */}
       <button
+        type="button"
         onClick={() => navigate(-1)}
-        className="flex items-center gap-1.5 text-xs font-semibold text-slate-500 hover:text-slate-900 transition-colors"
+        className="flex items-center gap-1.5 text-xs font-semibold text-slate-500 hover:text-slate-900 transition-colors cursor-pointer"
       >
-        <ArrowLeft className="h-4 w-4" /> Back to Job Details
+        <ArrowLeft className="h-4 w-4" aria-hidden="true" /> Back to Job Details
       </button>
 
+      {/* Profile eligibility load error (prevent misleading 0% gate and preserve typed form) */}
+      {profileLoadError && (
+        <div role="alert" className="p-4 rounded-2xl bg-red-50 border border-red-200 text-xs text-red-800 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <AlertCircle className="h-4 w-4 text-red-600 shrink-0" aria-hidden="true" />
+            <span>{profileLoadError}</span>
+          </div>
+          <Button
+            type="button"
+            size="xs"
+            variant="outline"
+            icon={RefreshCw}
+            loading={retryingProfile}
+            disabled={retryingProfile}
+            onClick={() => fetchCandidateEligibility({ isRetry: true })}
+          >
+            {retryingProfile ? 'Retrying…' : 'Retry'}
+          </Button>
+        </div>
+      )}
+
       {/* Mandatory Onboarding & Profile Incompleteness Alert Banner */}
-      {!isEligible && (
+      {!profileLoadError && !isEligible && (
         <div className="p-5 rounded-2xl bg-amber-50 border-2 border-amber-300 shadow-sm space-y-4">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div className="flex items-start gap-3">
@@ -463,10 +554,10 @@ export default function CandidateApplyJob() {
 
           {/* Extract error */}
           {extractError && (
-            <div className="p-3 bg-red-50 border border-red-200 rounded-xl text-xs text-red-700 flex items-center gap-2">
-              <AlertCircle className="h-4 w-4 shrink-0" />
+            <div role="alert" className="p-3 bg-red-50 border border-red-200 rounded-xl text-xs text-red-700 flex items-center gap-2">
+              <AlertCircle className="h-4 w-4 shrink-0" aria-hidden="true" />
               <span className="flex-1">{extractError}</span>
-              <button type="button" onClick={() => setExtractError('')}><X className="h-3.5 w-3.5" /></button>
+              <button type="button" aria-label="Dismiss resume upload error" onClick={() => setExtractError('')} className="cursor-pointer"><X className="h-3.5 w-3.5" aria-hidden="true" /></button>
             </div>
           )}
 
@@ -681,25 +772,20 @@ export default function CandidateApplyJob() {
               placeholder="e.g. 15 Days / Immediate"
             />
           </div>
-          <div>
-            <label className="block text-xs font-semibold text-slate-700 mb-1">
-              Cover Letter / Note to Hiring Team (optional)
-            </label>
-            <textarea
-              rows={4}
-              value={coverLetter}
-              onChange={(e) => setCoverLetter(e.target.value)}
-              placeholder="Briefly describe why your skills and background match this role…"
-              className="w-full p-3 text-xs bg-white border border-slate-200 rounded-xl focus:border-primary-400 focus:ring-2 focus:ring-primary-100 focus:outline-none transition-all resize-none"
-            />
-          </div>
+          <Textarea
+            label="Cover Letter / Note to Hiring Team (optional)"
+            rows={4}
+            value={coverLetter}
+            onChange={(e) => setCoverLetter(e.target.value)}
+            placeholder="Briefly describe why your skills and background match this role…"
+          />
         </Card>
 
         {/* Structured or general submit error */}
         {submitError && (
-          <div className="p-4 bg-red-50 border border-red-200 rounded-xl text-sm text-red-700 space-y-2">
+          <div role="alert" className="p-4 bg-red-50 border border-red-200 rounded-xl text-sm text-red-700 space-y-2">
             <div className="flex items-center gap-3">
-              <AlertCircle className="h-5 w-5 shrink-0 text-red-600" />
+              <AlertCircle className="h-5 w-5 shrink-0 text-red-600" aria-hidden="true" />
               <div className="flex-1 font-semibold">{submitError}</div>
             </div>
 
@@ -736,7 +822,7 @@ export default function CandidateApplyJob() {
           </Button>
 
           <div className="flex items-center gap-3">
-            {!isEligible ? (
+            {!profileLoadError && !isEligible ? (
               <Link to="/candidate/profile">
                 <Button
                   type="button"
@@ -752,9 +838,15 @@ export default function CandidateApplyJob() {
                 type="submit"
                 variant="primary"
                 icon={submitting ? RefreshCw : Send}
-                disabled={!extractedData || submitting}
+                loading={submitting}
+                disabled={!submissionGate.canSubmit}
+                title={!submissionGate.hasKnownEligibility ? submissionGate.blockedReason : undefined}
               >
-                {submitting ? 'Submitting Application…' : 'Submit Application & Resume'}
+                {submitting
+                  ? 'Submitting Application…'
+                  : !submissionGate.hasKnownEligibility
+                  ? 'Verify Eligibility to Submit'
+                  : 'Submit Application & Resume'}
               </Button>
             )}
           </div>

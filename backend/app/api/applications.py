@@ -3,6 +3,7 @@ import json
 import uuid
 from typing import Annotated
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
@@ -21,7 +22,19 @@ from app.db.models.job import Job
 from app.db.models.organization import OrganizationMembership
 from app.db.models.resume import Resume
 from app.db.models.user import User
-from app.schemas.application import ApplicationCreateRequest, ApplicationStatusUpdateRequest
+from app.schemas.application import (
+    ApplicationCreateRequest,
+    ApplicationStatusUpdateRequest,
+    ApplicationWithdrawRequest,
+)
+from app.services.application_lifecycle_service import (
+    apply_application_transition,
+    get_application_timeline,
+    is_duplicate_application_integrity_error,
+    lock_application_row,
+    normalize_application_status,
+    withdraw_application_record,
+)
 from app.services.audit.audit_service import record_audit_log
 from app.services.notifications.notification_service import (
     broadcast_application_update,
@@ -369,13 +382,18 @@ async def submit_application(
     if job.status != "Active":
         raise HTTPException(status_code=400, detail="This job is not currently accepting applications.")
 
-    # Check for duplicate application
+    # Check for duplicate / previously withdrawn application cleanly before inserting
     existing = (
         db.query(Application)
         .filter(Application.candidate_id == current_user.id, Application.job_id == job.id)
         .first()
     )
     if existing:
+        if (existing.status or "").strip().lower() == "withdrawn":
+            raise HTTPException(
+                status_code=409,
+                detail="You previously withdrew your application for this position. Withdrawn applications preserve your history and cannot be re-submitted.",
+            )
         raise HTTPException(status_code=409, detail="You have already submitted an application for this role.")
 
     # Server-side profile completeness and mandatory application eligibility verification
@@ -515,11 +533,37 @@ async def submit_application(
             entity_id=app.id,
             user_id=current_user.id,
             organization_id=job.organization_id,
+            details={
+                "previous_status": None,
+                "new_status": "applied",
+                "actor_role": "candidate",
+                "source": "candidate_submission",
+                "job_id": str(job.id),
+                "job_title": job.title,
+            },
             request=request,
         )
 
         db.commit()
         db.refresh(app)
+    except IntegrityError as exc:
+        db.rollback()
+        if is_duplicate_application_integrity_error(exc):
+            existing_after = (
+                db.query(Application)
+                .filter(Application.candidate_id == current_user.id, Application.job_id == job.id)
+                .first()
+            )
+            if existing_after and (existing_after.status or "").strip().lower() == "withdrawn":
+                raise HTTPException(
+                    status_code=409,
+                    detail="You previously withdrew your application for this position. Withdrawn applications preserve your history and cannot be re-submitted.",
+                ) from exc
+            raise HTTPException(
+                status_code=409,
+                detail="You have already submitted an application for this role.",
+            ) from exc
+        raise
     except Exception:
         db.rollback()
         raise
@@ -578,11 +622,12 @@ def get_applications(
         try:
             j_uuid = uuid.UUID(job_id)
             query = query.filter(Application.job_id == j_uuid)
-        except ValueError:
-            pass
+        except ValueError as err:
+            raise HTTPException(status_code=400, detail="Invalid job_id format. Must be a valid UUID.") from err
 
     if status and status.lower() != "all":
-        query = query.filter(Application.status == status)
+        normalized_filter = normalize_application_status(status, allow_withdrawn=True)
+        query = query.filter(Application.status == normalized_filter)
 
     if search:
         s = f"%{search.lower()}%"
@@ -591,7 +636,14 @@ def get_applications(
         )
 
     apps = query.order_by(Application.created_at.desc()).all()
-    return {"success": True, "data": [application_to_dict(a, include_internal_review=True) for a in apps]}
+    viewed_map = _load_application_viewed_map(db, apps)
+    return {
+        "success": True,
+        "data": [
+            application_to_dict(a, include_internal_review=True, viewed_at=viewed_map.get(str(a.id)))
+            for a in apps
+        ],
+    }
 
 
 @router.get("/mine", response_model=dict)
@@ -776,11 +828,52 @@ async def mark_application_viewed(
     return {"success": True, "viewed": created_view, "viewed_at": viewed_at}
 
 
+@router.get("/{app_id}/timeline", response_model=dict)
+def get_application_activity_timeline(
+    app_id: str,
+    request: Request,
+    current_user: Annotated[User, Depends(get_current_user)],
+    db: Annotated[Session, Depends(get_db)],
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+):
+    """Returns paginated chronological lifecycle activity history scoped to viewer authorization."""
+    try:
+        a_uuid = uuid.UUID(app_id)
+    except ValueError as err:
+        raise HTTPException(status_code=400, detail="Invalid application ID format.") from err
+
+    app = db.query(Application).filter(Application.id == a_uuid).first()
+    if not app:
+        raise HTTPException(status_code=404, detail="Application not found.")
+
+    is_owner = app.candidate_id == current_user.id
+    is_authorized_recruiter = is_authorized_org_user(
+        user=current_user,
+        target_org_id=app.job.organization_id if app.job else None,
+        db=db,
+        request=request,
+        required_permissions=("view_candidates",),
+    )
+
+    if not is_owner and not is_authorized_recruiter:
+        raise HTTPException(status_code=403, detail="Unauthorized to view application activity history.")
+
+    timeline_payload = get_application_timeline(
+        db=db,
+        app=app,
+        is_candidate_viewer=(is_owner and not is_authorized_recruiter),
+        limit=limit,
+        offset=offset,
+    )
+    return {"success": True, "data": timeline_payload}
+
+
 @router.patch("/{app_id}/status", response_model=dict)
 async def update_application_status(
     app_id: str,
     req: ApplicationStatusUpdateRequest,
-    current_recruiter: Annotated[tuple[User, OrganizationMembership], Depends(get_current_recruiter_membership)],
+    current_recruiter: Annotated[tuple[User, OrganizationMembership | None], Depends(get_current_recruiter_membership)],
     request: Request,
     db: Annotated[Session, Depends(get_db)],
 ):
@@ -791,7 +884,7 @@ async def update_application_status(
     except ValueError:
         raise HTTPException(status_code=400, detail="Invalid application ID format.")
 
-    app = db.query(Application).filter(Application.id == a_uuid).first()
+    app = lock_application_row(db, a_uuid)
     if not app:
         raise HTTPException(status_code=404, detail="Application not found.")
 
@@ -799,54 +892,57 @@ async def update_application_status(
     if user.role != "admin" and (not app.job or not membership or app.job.organization_id != membership.organization_id):
         raise HTTPException(status_code=403, detail="Unauthorized to modify this application.")
 
-    old_status = app.status
-    status_label = req.status.replace("_", " ").title()
+    target_org_id = app.job.organization_id if app.job else (membership.organization_id if membership else None)
     job_title = app.job.title if app.job else ""
-    cand_category = "shortlist_rejection" if req.status in {"shortlisted", "rejected", "hired"} else "application_status"
     outbox: list[dict] = []
+    transition = None
     try:
-        app.status = req.status
-        if req.notes:
-            app.notes = f"{app.notes or ''}\n[Status Change Note by {user.full_name}]: {req.notes}".strip()
-
-        # In-app & optional email notification for candidate
-        create_notification(
-            db=db,
-            user_id=app.candidate_id,
-            title=f"Application Status Updated: {status_label}",
-            message=f"Your application status for {job_title} was moved to '{status_label}'.",
-            notif_type="shortlist" if req.status == "shortlisted" else "application_status",
-            category=cand_category,
-            link="/candidate/applications",
-            broadcast=False,
-            outbox=outbox,
-        )
-
-        if membership and membership.organization_id:
-            cand_name = app.candidate.full_name if app.candidate else "Candidate"
-            notify_org_recruiters(
-                db=db,
-                org_id=membership.organization_id,
-                title=f"Candidate Stage Updated: {cand_name}",
-                message=f"{cand_name} ({job_title}) was moved to '{status_label}' by {user.full_name}.",
-                notif_type="shortlist_update",
-                category="shortlist_updates",
-                link=f"/hr/candidates/{app.id}",
-                outbox=outbox,
-                actor_user_id=user.id,
-                broadcast_ws=False,
-            )
-
-        record_audit_log(
-            db=db,
-            action="application_status_updated",
-            entity_type="application",
-            entity_id=app.id,
-            user_id=user.id,
-            organization_id=membership.organization_id,
-            details={"old_status": old_status, "new_status": req.status},
+        transition = apply_application_transition(
+            db,
+            app,
+            req.status,
+            actor_user=user,
+            membership=membership,
+            source="manual_status_update",
+            reason=req.reason,
+            notes=req.notes,
+            confirm_reversal=bool(req.confirmReversal or req.confirm_reversal),
+            allow_same_status=True,
             request=request,
         )
+
+        if req.notes and req.notes.strip():
+            app.notes = f"{app.notes or ''}\n[Status Change Note by {user.full_name}]: {req.notes.strip()}".strip()
+
+        if transition.changed:
+            status_label = transition.new_status.replace("_", " ").title()
+            cand_category = "shortlist_rejection" if transition.new_status in {"shortlisted", "rejected", "hired"} else "application_status"
+            create_notification(
+                db=db,
+                user_id=app.candidate_id,
+                title=f"Application Status Updated: {status_label}",
+                message=f"Your application status for {job_title} was moved to '{status_label}'.",
+                notif_type="shortlist" if transition.new_status == "shortlisted" else "application_status",
+                category=cand_category,
+                link="/candidate/applications",
+                broadcast=False,
+                outbox=outbox,
+            )
+
+            if target_org_id:
+                cand_name = app.candidate.full_name if app.candidate else "Candidate"
+                notify_org_recruiters(
+                    db=db,
+                    org_id=target_org_id,
+                    title=f"Candidate Stage Updated: {cand_name}",
+                    message=f"{cand_name} ({job_title}) was moved to '{status_label}' by {user.full_name}.",
+                    notif_type="shortlist_update",
+                    category="shortlist_updates",
+                    link=f"/hr/candidates/{app.id}",
+                    outbox=outbox,
+                    actor_user_id=user.id,
+                    broadcast_ws=False,
+                )
 
         db.commit()
         db.refresh(app)
@@ -854,36 +950,44 @@ async def update_application_status(
         db.rollback()
         raise
 
-    await cache_service.invalidate_application_caches(org_id=membership.organization_id, job_id=app.job_id)
+    if transition and transition.changed:
+        if target_org_id:
+            await cache_service.invalidate_application_caches(org_id=target_org_id, job_id=app.job_id)
 
-    # Real-time scoped broadcasts execute strictly after commit
-    flush_notification_outbox(outbox)
-    broadcast_application_update(
-        application_id=str(app.id),
-        job_id=str(app.job_id),
-        job_title=job_title,
-        org_id=str(membership.organization_id),
-        candidate_id=str(app.candidate_id),
-        old_status=old_status,
-        new_status=req.status,
-        extra_data={"notes": req.notes},
-    )
-    return {"success": True, "data": application_to_dict(app, include_internal_review=True), "message": f"Status updated to '{req.status}'."}
+        # Real-time scoped broadcasts execute strictly after commit
+        flush_notification_outbox(outbox)
+        broadcast_application_update(
+            application_id=str(app.id),
+            job_id=str(app.job_id),
+            job_title=job_title,
+            org_id=str(target_org_id or ""),
+            candidate_id=str(app.candidate_id),
+            old_status=transition.old_status,
+            new_status=transition.new_status,
+            extra_data={"notes": req.notes, "is_reversal": transition.is_reversal},
+        )
+    viewed_map = _load_application_viewed_map(db, [app])
+    return {
+        "success": True,
+        "data": application_to_dict(app, include_internal_review=True, viewed_at=viewed_map.get(str(app.id))),
+        "message": f"Status updated to '{app.status}'." if transition and transition.changed else f"Status remains '{app.status}'.",
+    }
 
 
 @router.delete("/{app_id}", response_model=dict)
-def withdraw_application(
+async def withdraw_application(
     app_id: str,
     current_user: Annotated[User, Depends(get_current_user)],
     request: Request,
     db: Annotated[Session, Depends(get_db)],
+    body: ApplicationWithdrawRequest | None = None,
 ):
     try:
         a_uuid = uuid.UUID(app_id)
     except ValueError:
         raise HTTPException(status_code=400, detail="Invalid application ID format.")
 
-    app = db.query(Application).filter(Application.id == a_uuid).first()
+    app = lock_application_row(db, a_uuid)
     if not app:
         raise HTTPException(status_code=404, detail="Application not found.")
 
@@ -894,6 +998,14 @@ def withdraw_application(
     job_org_id = app.job.organization_id if app.job else None
     job_title = app.job.title if app.job else "Position"
     try:
+        transition = withdraw_application_record(
+            db,
+            app,
+            current_user,
+            reason=body.reason if body else None,
+            request=request,
+        )
+
         if job_org_id:
             notify_org_recruiters(
                 db=db,
@@ -905,22 +1017,29 @@ def withdraw_application(
                 link="/hr/candidates",
                 outbox=outbox,
                 actor_user_id=current_user.id,
+                broadcast_ws=False,
             )
 
-        record_audit_log(
-            db=db,
-            action="application_withdrawn",
-            entity_type="application",
-            entity_id=app.id,
-            user_id=current_user.id,
-            organization_id=job_org_id,
-            request=request,
-        )
-
-        db.delete(app)
         db.commit()
+        db.refresh(app)
     except Exception:
         db.rollback()
         raise
+
+    await cache_service.invalidate_application_caches(org_id=job_org_id, job_id=app.job_id)
     flush_notification_outbox(outbox)
-    return {"success": True, "message": "Application withdrawn successfully."}
+    broadcast_application_update(
+        application_id=str(app.id),
+        job_id=str(app.job_id),
+        job_title=job_title,
+        org_id=str(job_org_id or ""),
+        candidate_id=str(app.candidate_id),
+        old_status=transition.old_status,
+        new_status=transition.new_status,
+        extra_data={"source": "candidate_withdrawal"},
+    )
+    return {
+        "success": True,
+        "message": "Application withdrawn successfully.",
+        "data": application_to_dict(app, include_internal_review=False),
+    }

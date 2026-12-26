@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import { apiFetch } from '../../config/api';
@@ -64,6 +64,9 @@ export default function HRInterviews() {
   const [recommendation, setRecommendation] = useState('hire');
   const [evalNotes, setEvalNotes] = useState('');
   const [isSubmittingEval, setIsSubmittingEval] = useState(false);
+  const mountedRef = useRef(true);
+  const loadSeqRef = useRef(0);
+  const successTimerRef = useRef(null);
 
   // ── Load Requisitions & Candidate Pool ───────────────────────
   const fetchMetadata = useCallback(async () => {
@@ -94,6 +97,7 @@ export default function HRInterviews() {
 
   // ── Load Interviews ─────────────────────────────────────────
   const loadInterviews = useCallback(async () => {
+    const seq = ++loadSeqRef.current;
     setLoading(true);
     setError('');
 
@@ -103,20 +107,29 @@ export default function HRInterviews() {
         : '/api/interviews';
 
       const result = await apiFetch(endpoint, {}, firebaseUser);
+      if (!mountedRef.current || seq !== loadSeqRef.current) return;
       if (result && result.success && Array.isArray(result.data)) {
         setInterviews(result.data);
       } else {
         setInterviews([]);
       }
     } catch (err) {
+      if (!mountedRef.current || seq !== loadSeqRef.current) return;
       setError(err.message || 'Failed to load interviews.');
     } finally {
-      setLoading(false);
+      if (mountedRef.current && seq === loadSeqRef.current) {
+        setLoading(false);
+      }
     }
   }, [selectedJobId, firebaseUser]);
 
   useEffect(() => {
+    mountedRef.current = true;
     loadInterviews();
+    return () => {
+      mountedRef.current = false;
+      if (successTimerRef.current) clearTimeout(successTimerRef.current);
+    };
   }, [loadInterviews]);
 
   // ── Handle Schedule Submission ──────────────────────────────
@@ -170,7 +183,10 @@ export default function HRInterviews() {
       await loadInterviews();
       setShowScheduleModal(false);
       setActionSuccess('Interview round scheduled and candidate notified successfully!');
-      setTimeout(() => setActionSuccess(''), 4000);
+      if (successTimerRef.current) clearTimeout(successTimerRef.current);
+      successTimerRef.current = setTimeout(() => {
+        if (mountedRef.current) setActionSuccess('');
+      }, 4000);
     } catch (err) {
       setScheduleError(err.message || 'Failed to schedule interview. Please check your inputs.');
     } finally {
@@ -215,7 +231,10 @@ export default function HRInterviews() {
       await loadInterviews();
       setEvaluatingRound(null);
       setActionSuccess('Interview evaluation recorded and candidate score updated!');
-      setTimeout(() => setActionSuccess(''), 4000);
+      if (successTimerRef.current) clearTimeout(successTimerRef.current);
+      successTimerRef.current = setTimeout(() => {
+        if (mountedRef.current) setActionSuccess('');
+      }, 4000);
     } catch (err) {
       setEvalError(err.message || 'Failed to submit evaluation. Please try again.');
     } finally {
@@ -244,8 +263,8 @@ export default function HRInterviews() {
 
       {/* Success Notification Banner */}
       {actionSuccess && (
-        <div className="flex items-center gap-2 p-3.5 bg-emerald-50 border border-emerald-200 rounded-2xl text-emerald-800 text-xs font-semibold animate-fadeIn">
-          <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" />
+        <div role="status" aria-live="polite" className="flex items-center gap-2 p-3.5 bg-emerald-50 border border-emerald-200 rounded-2xl text-emerald-800 text-xs font-semibold animate-fadeIn">
+          <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" aria-hidden="true" />
           <span>{actionSuccess}</span>
         </div>
       )}
@@ -318,11 +337,11 @@ export default function HRInterviews() {
 
       {/* Error state */}
       {!loading && error && (
-        <div className="p-8 bg-red-50 border border-red-200 rounded-2xl text-center space-y-3 max-w-md mx-auto my-6">
-          <AlertCircle className="h-8 w-8 text-red-500 mx-auto" />
+        <div role="alert" className="p-8 bg-red-50 border border-red-200 rounded-2xl text-center space-y-3 max-w-md mx-auto my-6">
+          <AlertCircle className="h-8 w-8 text-red-500 mx-auto" aria-hidden="true" />
           <h3 className="font-bold text-red-900 text-sm">Error Loading Interviews</h3>
           <p className="text-xs text-red-700">{error}</p>
-          <Button size="sm" variant="outline" icon={RefreshCw} onClick={loadInterviews}>
+          <Button type="button" size="sm" variant="outline" icon={RefreshCw} onClick={loadInterviews}>
             Try Again
           </Button>
         </div>
@@ -331,22 +350,35 @@ export default function HRInterviews() {
       {/* Data List or Empty State */}
       {!loading && !error && (
         filteredInterviews.length === 0 ? (
-          <EmptyState
-            icon={Calendar}
-            title="No interview rounds found"
-            description={
-              candidates.length === 0
-                ? "No candidates have applied yet. Once candidates submit applications, you can schedule technical and HR interview rounds."
-                : "No interviews scheduled matching the current filters. Click 'Schedule Interview Round' above."
-            }
-            action={
-              candidates.length > 0 ? (
-                <Button variant="primary" icon={Plus} onClick={() => setShowScheduleModal(true)}>
-                  Schedule Interview Round
-                </Button>
-              ) : undefined
-            }
-          />
+          (selectedJobId !== 'all' || activeTab !== 'all') ? (
+            <EmptyState
+              icon={Calendar}
+              title="No interviews match these filters"
+              description="Reset the job or round-category filters to view all scheduled interview rounds."
+              actionLabel="Reset Filters"
+              onAction={() => {
+                setSelectedJobId('all');
+                setActiveTab('all');
+              }}
+            />
+          ) : (
+            <EmptyState
+              icon={Calendar}
+              title="No interview rounds found"
+              description={
+                candidates.length === 0
+                  ? "No candidates have applied yet. Once candidates submit applications, you can schedule technical and HR interview rounds."
+                  : "No interviews scheduled yet. Click 'Schedule Interview Round' below to set up the first round."
+              }
+              action={
+                candidates.length > 0 ? (
+                  <Button type="button" variant="primary" icon={Plus} onClick={() => { setScheduleError(''); setShowScheduleModal(true); }}>
+                    Schedule Interview Round
+                  </Button>
+                ) : undefined
+              }
+            />
+          )
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             {filteredInterviews.map((iv) => {

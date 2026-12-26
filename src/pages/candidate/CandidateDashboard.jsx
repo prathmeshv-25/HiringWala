@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { Link } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import { apiFetch } from '../../config/api';
@@ -43,8 +43,11 @@ export default function CandidateDashboard() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [transparencyApp, setTransparencyApp] = useState(null);
+  const mountedRef = useRef(true);
+  const fetchSeqRef = useRef(0);
 
   const fetchCandidateData = useCallback(async () => {
+    const seq = ++fetchSeqRef.current;
     setLoading(true);
     setError('');
     try {
@@ -52,6 +55,7 @@ export default function CandidateDashboard() {
         apiFetch('/api/candidate/dashboard'),
         apiFetch('/api/jobs?limit=6')
       ]);
+      if (!mountedRef.current || seq !== fetchSeqRef.current) return;
       if (dashRes.status === 'fulfilled' && dashRes.value?.success) {
         setDashboardData(dashRes.value.data);
       } else {
@@ -64,14 +68,21 @@ export default function CandidateDashboard() {
         setRecommendedJobs(jobsRes.value.data);
       }
     } catch (err) {
+      if (!mountedRef.current || seq !== fetchSeqRef.current) return;
       setError(err.message || 'Unable to load candidate dashboard.');
     } finally {
-      setLoading(false);
+      if (mountedRef.current && seq === fetchSeqRef.current) {
+        setLoading(false);
+      }
     }
   }, []);
 
   useEffect(() => {
+    mountedRef.current = true;
     fetchCandidateData();
+    return () => {
+      mountedRef.current = false;
+    };
   }, [fetchCandidateData]);
 
   const myApps = dashboardData ? (dashboardData.appliedJobs?.list || []) : [];

@@ -1,6 +1,7 @@
 import uuid
 from datetime import datetime
-from pydantic import BaseModel, model_validator
+from typing import Any
+from pydantic import BaseModel, Field, model_validator
 
 
 class ApplicationCreateRequest(BaseModel):
@@ -47,8 +48,25 @@ class ApplicationCreateRequest(BaseModel):
 
 
 class ApplicationStatusUpdateRequest(BaseModel):
-    status: str  # under_review, shortlisted, interview_scheduled, interview_done, offered, hired, rejected
+    status: str  # applied, under_review, shortlisted, interview_scheduled, interview_done, offered, hired, rejected
     notes: str | None = None
+    reason: str | None = None
+    confirmReversal: bool = False
+    confirm_reversal: bool = False
+
+    @model_validator(mode="before")
+    @classmethod
+    def coerce_status_aliases(cls, data: Any) -> Any:
+        if isinstance(data, dict):
+            if "confirm_reversal" in data and not data.get("confirmReversal"):
+                data["confirmReversal"] = bool(data["confirm_reversal"])
+            elif "confirmReversal" in data and not data.get("confirm_reversal"):
+                data["confirm_reversal"] = bool(data["confirmReversal"])
+        return data
+
+
+class ApplicationWithdrawRequest(BaseModel):
+    reason: str | None = Field(default=None, max_length=1000)
 
 
 class ApplicationResponse(BaseModel):

@@ -18,10 +18,12 @@ import AccountSecuritySection from '../../components/settings/AccountSecuritySec
 import NotificationPreferencesSection from '../../components/settings/NotificationPreferencesSection';
 import {
   buildDefaultWorkspaceSettings,
+  computeDirtySettingsFields,
   getNextSettingsTabOnKeyDown,
   getSettingsTabDomIds,
   normalizeWorkspaceSettings,
   resolveWorkspaceSettingsForDisplay,
+  updateDirtyFieldsForEdit,
 } from '../../utils/hrSettingsUtils';
 
 export default function HRSettings() {
@@ -46,6 +48,7 @@ export default function HRSettings() {
 
   // Workspace & scoring settings
   const [settings, setSettings] = useState(() => buildDefaultWorkspaceSettings(user));
+  const [savedSnapshot, setSavedSnapshot] = useState(() => buildDefaultWorkspaceSettings(user));
   const [hasServerSettings, setHasServerSettings] = useState(false);
   const [dirtyFields, setDirtyFields] = useState(() => new Set());
 
@@ -69,6 +72,9 @@ export default function HRSettings() {
   const [editingRole, setEditingRole] = useState('recruiter');
   const [editingJobTitle, setEditingJobTitle] = useState('');
   const [updatingRole, setUpdatingRole] = useState(false);
+  const [roleError, setRoleError] = useState('');
+  const saveTimerRef = useRef(null);
+  const mountedRef = useRef(true);
 
   const loadSettings = useCallback(async () => {
     setLoading(true);
@@ -78,6 +84,7 @@ export default function HRSettings() {
       if (res && res.success && res.data) {
         setHasServerSettings(true);
         setSettings((prev) => normalizeWorkspaceSettings(res.data, prev));
+        setSavedSnapshot((prev) => normalizeWorkspaceSettings(res.data, prev));
       }
     } catch (err) {
       const cached = localStorage.getItem('hiringwala_workspace_settings');
@@ -88,6 +95,7 @@ export default function HRSettings() {
             setHasServerSettings(true);
           }
           setSettings((prev) => normalizeWorkspaceSettings(parsedCache, prev));
+          setSavedSnapshot((prev) => normalizeWorkspaceSettings(parsedCache, prev));
         } catch (_) {}
       }
     } finally {
@@ -118,8 +126,41 @@ export default function HRSettings() {
   }, []);
 
   useEffect(() => {
+    mountedRef.current = true;
     loadSettings();
+    return () => {
+      mountedRef.current = false;
+      if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+    };
   }, [loadSettings]);
+
+  const displaySettings = resolveWorkspaceSettingsForDisplay(settings, user, {
+    hasServerSettings,
+    dirtyFields,
+  });
+
+  const effectiveBaseline = resolveWorkspaceSettingsForDisplay(savedSnapshot, user, {
+    hasServerSettings,
+  });
+
+  const isWorkspaceDirty = computeDirtySettingsFields(displaySettings, effectiveBaseline).size > 0;
+
+  useEffect(() => {
+    if (!isWorkspaceDirty || saving) return undefined;
+    const handleBeforeUnload = (e) => {
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    return () => window.removeEventListener('beforeunload', handleBeforeUnload);
+  }, [isWorkspaceDirty, saving]);
+
+  const handleDiscardSettings = async () => {
+    if (saving) return;
+    setDirtyFields(new Set());
+    setError('');
+    await loadSettings();
+  };
 
   useEffect(() => {
     if (activeTab === 'team') {
@@ -127,24 +168,17 @@ export default function HRSettings() {
     }
   }, [activeTab, loadTeamAndInvitations]);
 
-  const displaySettings = resolveWorkspaceSettingsForDisplay(settings, user, {
-    hasServerSettings,
-    dirtyFields,
-  });
-
   const handleChange = (field, val) => {
-    setDirtyFields((prev) => {
-      if (prev.has(field)) return prev;
-      const next = new Set(prev);
-      next.add(field);
-      return next;
-    });
+    const nextValue =
+      val === null || val === undefined
+        ? (typeof settings[field] === 'string' ? '' : val)
+        : val;
+    setDirtyFields((prevDirty) =>
+      updateDirtyFieldsForEdit(prevDirty, field, nextValue, effectiveBaseline)
+    );
     setSettings((prev) => ({
       ...prev,
-      [field]:
-        val === null || val === undefined
-          ? (typeof prev[field] === 'string' ? '' : val)
-          : val,
+      [field]: nextValue,
     }));
   };
 
@@ -165,10 +199,16 @@ export default function HRSettings() {
       });
 
       localStorage.setItem('hiringwala_workspace_settings', JSON.stringify(displaySettings));
+      if (!mountedRef.current) return;
+      setSavedSnapshot(displaySettings);
       setSettings(displaySettings);
       setHasServerSettings(true);
+      setDirtyFields(new Set());
       setSaveSuccess(true);
-      setTimeout(() => setSaveSuccess(false), 3500);
+      if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = setTimeout(() => {
+        if (mountedRef.current) setSaveSuccess(false);
+      }, 3500);
     } catch (err) {
       setError(err.message || 'Unable to save workspace settings. Verify Owner/Admin permissions.');
     } finally {
@@ -230,15 +270,17 @@ export default function HRSettings() {
 
   // Role update
   const handleStartEditRole = (member) => {
+    setRoleError('');
     setEditingMember(member);
     setEditingRole(member.role);
     setEditingJobTitle(member.job_title || '');
   };
 
   const handleSaveRole = async () => {
-    if (!editingMember) return;
+    if (!editingMember || updatingRole) return;
     setUpdatingRole(true);
     setTeamError('');
+    setRoleError('');
     try {
       await apiFetch(`/api/recruiter/company/members/${editingMember.id}`, {
         method: 'PATCH',
@@ -251,7 +293,7 @@ export default function HRSettings() {
       setEditingMember(null);
       await loadTeamAndInvitations();
     } catch (err) {
-      setTeamError(err.message || 'Failed to update member role.');
+      setRoleError(err.message || 'Failed to update member role.');
     } finally {
       setUpdatingRole(false);
     }
@@ -456,11 +498,27 @@ export default function HRSettings() {
                   Customized candidate evaluation criteria, automatic NLP resume parsing, and role-based permissions for your organization.
                 </p>
               </div>
-              <div className="flex items-center gap-3 shrink-0">
+              <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+                {isWorkspaceDirty && (
+                  <>
+                    <Badge variant="warning" size="sm">Unsaved changes</Badge>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={saving}
+                      onClick={handleDiscardSettings}
+                      className="text-white border-white/25 hover:bg-white/10"
+                    >
+                      Discard
+                    </Button>
+                  </>
+                )}
                 <Button
                   variant="success"
                   icon={saving ? RefreshCw : Save}
                   onClick={handleSave}
+                  loading={saving}
                   disabled={saving}
                   className="shadow-lg shadow-emerald-500/20 font-bold"
                 >
@@ -941,8 +999,12 @@ export default function HRSettings() {
           <Modal
             isOpen={!!editingMember}
             onClose={() => {
-              if (!updatingRole) setEditingMember(null);
+              if (!updatingRole) {
+                setEditingMember(null);
+                setRoleError('');
+              }
             }}
+            closeDisabled={updatingRole}
             title={
               editingMember
                 ? `Update Role: ${editingMember.name || editingMember.email}`
@@ -958,7 +1020,10 @@ export default function HRSettings() {
                   variant="outline"
                   size="sm"
                   disabled={updatingRole}
-                  onClick={() => setEditingMember(null)}
+                  onClick={() => {
+                    setEditingMember(null);
+                    setRoleError('');
+                  }}
                 >
                   Cancel
                 </Button>
@@ -967,6 +1032,7 @@ export default function HRSettings() {
                   variant="primary"
                   size="sm"
                   icon={updatingRole ? RefreshCw : Check}
+                  loading={updatingRole}
                   disabled={updatingRole}
                   onClick={handleSaveRole}
                 >
@@ -976,12 +1042,20 @@ export default function HRSettings() {
             }
           >
             <div className="space-y-3">
+              {roleError && (
+                <div role="alert" className="p-2.5 bg-red-50 border border-red-200 rounded-xl text-xs font-medium text-red-800 flex items-start gap-2">
+                  <AlertCircle className="h-4 w-4 text-red-600 shrink-0 mt-0.5" aria-hidden="true" />
+                  <span>{roleError}</span>
+                </div>
+              )}
               <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                <label htmlFor="edit-member-role" className="block text-xs font-semibold text-slate-700 mb-1">
                   Organization Role
                 </label>
                 <select
+                  id="edit-member-role"
                   value={editingRole}
+                  disabled={updatingRole}
                   onChange={(e) => setEditingRole(e.target.value)}
                   className="w-full px-3 py-2 text-xs bg-white border border-slate-200 rounded-xl focus:outline-none focus:border-primary-500 font-semibold"
                 >
@@ -993,11 +1067,13 @@ export default function HRSettings() {
               </div>
 
               <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                <label htmlFor="edit-member-job-title" className="block text-xs font-semibold text-slate-700 mb-1">
                   Job Title
                 </label>
                 <input
+                  id="edit-member-job-title"
                   type="text"
+                  disabled={updatingRole}
                   value={editingJobTitle}
                   onChange={(e) => setEditingJobTitle(e.target.value)}
                   placeholder="e.g. Senior Talent Partner"

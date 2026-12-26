@@ -709,7 +709,10 @@ def test_offer_decline_persists_notes_and_application_withdrawal(client: TestCli
 
     w_res = client.delete(f"/api/applications/{app2['id']}", headers={"Authorization": f"Bearer {cand['token']}"})
     assert w_res.status_code == 200
-    assert db.query(Application).filter(Application.id == uuid.UUID(app2["id"])).first() is None
+    db.expire_all()
+    withdrawn_app = db.query(Application).filter(Application.id == uuid.UUID(app2["id"])).first()
+    assert withdrawn_app is not None
+    assert withdrawn_app.status == "withdrawn"
     assert db.query(AuditLog).filter(AuditLog.action == "application_withdrawn", AuditLog.entity_id == app2["id"]).first() is not None
 
 

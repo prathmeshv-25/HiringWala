@@ -17,9 +17,9 @@ const Input = forwardRef(({
   'aria-describedby': ariaDescribedBy,
   ...props
 }, ref) => {
-  const autoId = useId();
-  const slug = label ? label.toLowerCase().replace(/\s+/g, '-') : undefined;
-  const inputId = id || slug || autoId;
+  const autoId = useId().replace(/[^a-zA-Z0-9_-]/g, '');
+  const slug = label ? label.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') : undefined;
+  const inputId = id || (slug ? `${slug}-${autoId}` : autoId);
   const errorId = error ? `${inputId}-error` : undefined;
   const helperId = !error && helperText ? `${inputId}-helper` : undefined;
   const describedBy = [ariaDescribedBy, errorId, helperId].filter(Boolean).join(' ') || undefined;

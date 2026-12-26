@@ -34,6 +34,13 @@ import Avatar from '../../components/ui/Avatar';
 import Header from '../../components/layout/Header';
 import ConfirmDialog from '../../components/ui/ConfirmDialog';
 import { formatSalary, getStatusConfig } from '../../utils/helpers';
+import {
+  RECRUITER_PIPELINE_STAGES,
+  REVERSAL_MIN_REASON_LENGTH,
+  canTransitionStage,
+  isDecisionReversalTransition,
+  requiresConfirmationForTransition,
+} from '../../utils/applicationLifecycle';
 
 const STATUS_VARIANTS = {
   applied: 'default',
@@ -44,6 +51,7 @@ const STATUS_VARIANTS = {
   offered: 'warning',
   hired: 'success',
   rejected: 'danger',
+  withdrawn: 'default',
 };
 
 function formatAcademicInfo(cand) {
@@ -82,6 +90,7 @@ export default function HRCandidateDetail() {
   const [actionSuccess, setActionSuccess] = useState('');
   const [actionError, setActionError] = useState('');
   const [pendingStageConfirm, setPendingStageConfirm] = useState(null);
+  const [reversalReason, setReversalReason] = useState('');
   const [downloadingResume, setDownloadingResume] = useState(false);
 
   // Load application/candidate with tenant check
@@ -225,19 +234,27 @@ export default function HRCandidateDetail() {
   }, [fetchCandidateData]);
 
   // Handle pipeline status update
-  const performStatusUpdate = async (newStatus) => {
-    if (!candidate || !newStatus) return;
+  const performStatusUpdate = async (newStatus, options = {}) => {
+    if (!candidate || !newStatus || updatingStatus) return;
     setUpdatingStatus(true);
     setActionSuccess('');
     setActionError('');
 
     try {
       const appId = candidate.applicationId || candidate.id;
+      const payload = { status: newStatus };
+      if (options.confirmReversal) {
+        payload.confirmReversal = true;
+      }
+      if (options.reason) {
+        payload.reason = options.reason;
+      }
+
       await apiFetch(
         `/api/applications/${appId}/status`,
         {
           method: 'PATCH',
-          body: JSON.stringify({ status: newStatus }),
+          body: JSON.stringify(payload),
         },
         firebaseUser
       );
@@ -254,9 +271,19 @@ export default function HRCandidateDetail() {
   };
 
   const handleUpdateStatus = (newStatus) => {
-    if (!candidate || !newStatus) return;
-    if (['rejected', 'hired', 'offered'].includes(newStatus)) {
-      setPendingStageConfirm(newStatus);
+    if (!candidate || !newStatus || updatingStatus) return;
+    if (!canTransitionStage(candidate.status, newStatus)) {
+      setActionError(
+        candidate.status === 'withdrawn'
+          ? 'Withdrawn applications cannot be modified.'
+          : `Transition from ${getStatusConfig(candidate.status).label} to ${getStatusConfig(newStatus).label} is not allowed.`
+      );
+      return;
+    }
+    if (requiresConfirmationForTransition(candidate.status, newStatus)) {
+      const isReversal = isDecisionReversalTransition(candidate.status, newStatus);
+      setReversalReason('');
+      setPendingStageConfirm({ status: newStatus, isReversal });
       return;
     }
     performStatusUpdate(newStatus);
@@ -1173,28 +1200,37 @@ export default function HRCandidateDetail() {
                 Update Candidate Stage in Recruitment Funnel
               </span>
               <div className="flex flex-wrap items-center gap-2">
-                {[
-                  { key: 'applied', label: 'Applied (New)' },
-                  { key: 'under_review', label: 'Under Review / Screening' },
-                  { key: 'shortlisted', label: 'Shortlisted' },
-                  { key: 'interview_scheduled', label: 'Interview Scheduled' },
-                  { key: 'offered', label: 'Offer Extended' },
-                  { key: 'hired', label: 'Hired' },
-                  { key: 'rejected', label: 'Rejected' },
-                ].map((st) => (
-                  <button
-                    key={st.key}
-                    disabled={updatingStatus || candidate.status === st.key}
-                    onClick={() => handleUpdateStatus(st.key)}
-                    className={`px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
-                      candidate.status === st.key
-                        ? 'bg-slate-900 text-white shadow-md'
-                        : 'bg-white text-slate-700 border border-slate-200 hover:bg-slate-100'
-                    }`}
-                  >
-                    {st.label}
-                  </button>
-                ))}
+                {RECRUITER_PIPELINE_STAGES.map((st) => {
+                  const isCurrent = candidate.status === st.key;
+                  const isAllowed = canTransitionStage(candidate.status, st.key);
+                  const isReversal = isDecisionReversalTransition(candidate.status, st.key);
+                  return (
+                    <button
+                      key={st.key}
+                      type="button"
+                      disabled={updatingStatus || isCurrent || !isAllowed}
+                      title={
+                        candidate.status === 'withdrawn'
+                          ? 'Withdrawn applications are locked'
+                          : !isAllowed && !isCurrent
+                            ? 'Move through intermediate pipeline stages first'
+                            : isReversal
+                              ? 'Requires owner/admin confirmation and written reason'
+                              : undefined
+                      }
+                      onClick={() => handleUpdateStatus(st.key)}
+                      className={`px-4 py-2 rounded-xl text-xs font-bold transition-all ${
+                        isCurrent
+                          ? 'bg-slate-900 text-white shadow-md'
+                          : !isAllowed
+                            ? 'bg-slate-50 text-slate-400 border border-slate-100 cursor-not-allowed'
+                            : 'bg-white text-slate-700 border border-slate-200 hover:bg-slate-100 cursor-pointer'
+                      }`}
+                    >
+                      {st.label}
+                    </button>
+                  );
+                })}
               </div>
             </div>
 
@@ -1222,27 +1258,67 @@ export default function HRCandidateDetail() {
       <ConfirmDialog
         isOpen={Boolean(pendingStageConfirm)}
         onClose={() => {
-          if (!updatingStatus) setPendingStageConfirm(null);
+          if (!updatingStatus) {
+            setPendingStageConfirm(null);
+            setReversalReason('');
+          }
         }}
         onConfirm={async () => {
           if (!pendingStageConfirm) return;
-          const targetStatus = pendingStageConfirm;
+          const targetStatus = typeof pendingStageConfirm === 'string' ? pendingStageConfirm : pendingStageConfirm.status;
+          const isReversal = typeof pendingStageConfirm === 'object' && Boolean(pendingStageConfirm.isReversal);
+          const trimmedReason = reversalReason.trim();
+          if (isReversal && trimmedReason.length < REVERSAL_MIN_REASON_LENGTH) return;
           setPendingStageConfirm(null);
-          await performStatusUpdate(targetStatus);
+          setReversalReason('');
+          await performStatusUpdate(targetStatus, {
+            confirmReversal: isReversal,
+            reason: trimmedReason || undefined,
+          });
         }}
-        title={`Confirm Stage Change: ${pendingStageConfirm ? getStatusConfig(pendingStageConfirm).label : ''}`}
+        title={
+          pendingStageConfirm?.isReversal
+            ? `Confirm Decision Reversal: ${getStatusConfig(pendingStageConfirm.status).label}`
+            : `Confirm Stage Change: ${pendingStageConfirm ? getStatusConfig(typeof pendingStageConfirm === 'string' ? pendingStageConfirm : pendingStageConfirm.status).label : ''}`
+        }
         description={
           pendingStageConfirm
-            ? `Move ${candidate.name} (${candidate.jobTitle}) to "${getStatusConfig(pendingStageConfirm).label}"?`
+            ? `Move ${candidate.name} (${candidate.jobTitle}) to "${getStatusConfig(typeof pendingStageConfirm === 'string' ? pendingStageConfirm : pendingStageConfirm.status).label}"?`
             : ''
         }
         consequences={[
-          'This status update is recorded in the audit log and notifies the candidate immediately.',
+          pendingStageConfirm?.isReversal
+            ? 'Reversing a decision requires Owner/Admin authorization and records an immutable audit event with your rationale.'
+            : 'This status update is recorded in the audit log and notifies the candidate immediately.',
         ]}
-        confirmLabel={`Confirm ${pendingStageConfirm ? getStatusConfig(pendingStageConfirm).label : ''}`}
-        variant={pendingStageConfirm === 'rejected' ? 'danger' : 'primary'}
+        confirmLabel={
+          pendingStageConfirm?.isReversal
+            ? 'Confirm Reversal'
+            : `Confirm ${pendingStageConfirm ? getStatusConfig(typeof pendingStageConfirm === 'string' ? pendingStageConfirm : pendingStageConfirm.status).label : ''}`
+        }
+        variant={pendingStageConfirm?.isReversal ? 'warning' : (pendingStageConfirm?.status === 'rejected' ? 'danger' : 'primary')}
+        disabled={Boolean(pendingStageConfirm?.isReversal && reversalReason.trim().length < REVERSAL_MIN_REASON_LENGTH)}
         loading={updatingStatus}
-      />
+      >
+        {pendingStageConfirm?.isReversal && (
+          <div className="space-y-1.5">
+            <label htmlFor="hr-candidate-detail-reversal-reason" className="block text-xs font-bold text-slate-700">
+              Reason for Reversal <span className="text-red-500">*</span>
+            </label>
+            <textarea
+              id="hr-candidate-detail-reversal-reason"
+              rows={3}
+              value={reversalReason}
+              onChange={(e) => setReversalReason(e.target.value)}
+              placeholder="Explain why this stage decision is being reversed (minimum 10 characters)..."
+              className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs text-slate-800 focus:border-primary-500 focus:outline-none focus:ring-2 focus:ring-primary-500/20"
+            />
+            <p className="text-[11px] text-slate-500">
+              {reversalReason.trim().length}/{REVERSAL_MIN_REASON_LENGTH}+ characters required
+            </p>
+          </div>
+        )}
+      </ConfirmDialog>
     </div>
   );
 }

@@ -68,6 +68,7 @@ ORG_ROLE_PERMISSIONS: dict[str, set[str]] = {
         "evaluate_interviews",
         "view_candidates",
         "view_rankings",
+        "reverse_application_decisions",
         "delete_jobs",
     },
     OrgRole.ADMIN.value: {
@@ -79,6 +80,7 @@ ORG_ROLE_PERMISSIONS: dict[str, set[str]] = {
         "evaluate_interviews",
         "view_candidates",
         "view_rankings",
+        "reverse_application_decisions",
         "delete_jobs",
     },
     OrgRole.RECRUITER.value: {

@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import { apiFetch } from '../../config/api';
@@ -55,6 +55,9 @@ export default function HROffers() {
 
   // Letter Preview Modal
   const [previewOffer, setPreviewOffer] = useState(null);
+  const mountedRef = useRef(true);
+  const loadSeqRef = useRef(0);
+  const successTimerRef = useRef(null);
 
   // ── Load Metadata: Requisitions & Candidates ────────────────
   const fetchMetadata = useCallback(async () => {
@@ -90,6 +93,7 @@ export default function HROffers() {
 
   // ── Load Offers ─────────────────────────────────────────────
   const loadOffers = useCallback(async () => {
+    const seq = ++loadSeqRef.current;
     setLoading(true);
     setError('');
 
@@ -99,20 +103,29 @@ export default function HROffers() {
         : '/api/offers';
 
       const result = await apiFetch(endpoint, {}, firebaseUser);
+      if (!mountedRef.current || seq !== loadSeqRef.current) return;
       if (result && result.success && Array.isArray(result.data)) {
         setOffers(result.data);
       } else {
         setOffers([]);
       }
     } catch (err) {
+      if (!mountedRef.current || seq !== loadSeqRef.current) return;
       setError(err.message || 'Failed to load offers.');
     } finally {
-      setLoading(false);
+      if (mountedRef.current && seq === loadSeqRef.current) {
+        setLoading(false);
+      }
     }
   }, [selectedJobId, firebaseUser]);
 
   useEffect(() => {
+    mountedRef.current = true;
     loadOffers();
+    return () => {
+      mountedRef.current = false;
+      if (successTimerRef.current) clearTimeout(successTimerRef.current);
+    };
   }, [loadOffers]);
 
   // ── Submit Offer Letter ─────────────────────────────────────
@@ -167,7 +180,10 @@ export default function HROffers() {
       await loadOffers();
       setShowDraftModal(false);
       setActionSuccess('Official digital offer letter issued and dispatched to candidate successfully!');
-      setTimeout(() => setActionSuccess(''), 4000);
+      if (successTimerRef.current) clearTimeout(successTimerRef.current);
+      successTimerRef.current = setTimeout(() => {
+        if (mountedRef.current) setActionSuccess('');
+      }, 4000);
     } catch (err) {
       setDraftError(err.message || 'Failed to issue offer letter. Please try again.');
     } finally {
@@ -186,8 +202,9 @@ export default function HROffers() {
             candidateName: offer.candidate_name || 'the candidate',
             position: offer.designation || offer.job_title || 'this role',
             salary: offer.offered_salary,
+            salaryCurrency: offer.salary_currency || 'INR',
           }
-        : { id, candidateName: 'the candidate', position: 'this role' }
+        : { id, candidateName: 'the candidate', position: 'this role', salaryCurrency: 'INR' }
     );
   };
 
@@ -207,7 +224,10 @@ export default function HROffers() {
       setReleaseTarget(null);
       await loadOffers();
       setActionSuccess('Offer letter released and dispatched to candidate!');
-      setTimeout(() => setActionSuccess(''), 4000);
+      if (successTimerRef.current) clearTimeout(successTimerRef.current);
+      successTimerRef.current = setTimeout(() => {
+        if (mountedRef.current) setActionSuccess('');
+      }, 4000);
     } catch (err) {
       setReleaseError(err.message || 'Failed to release offer.');
     } finally {
@@ -225,8 +245,8 @@ export default function HROffers() {
 
       {/* Action Success Alert */}
       {actionSuccess && (
-        <div className="flex items-center gap-2 p-3.5 bg-emerald-50 border border-emerald-200 rounded-2xl text-emerald-800 text-xs font-semibold animate-fadeIn">
-          <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" />
+        <div role="status" aria-live="polite" className="flex items-center gap-2 p-3.5 bg-emerald-50 border border-emerald-200 rounded-2xl text-emerald-800 text-xs font-semibold animate-fadeIn">
+          <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" aria-hidden="true" />
           <span>{actionSuccess}</span>
         </div>
       )}
@@ -272,11 +292,11 @@ export default function HROffers() {
 
       {/* Error state */}
       {!loading && error && (
-        <div className="p-8 bg-red-50 border border-red-200 rounded-2xl text-center space-y-3 max-w-md mx-auto my-6">
-          <AlertCircle className="h-8 w-8 text-red-500 mx-auto" />
+        <div role="alert" className="p-8 bg-red-50 border border-red-200 rounded-2xl text-center space-y-3 max-w-md mx-auto my-6">
+          <AlertCircle className="h-8 w-8 text-red-500 mx-auto" aria-hidden="true" />
           <h3 className="font-bold text-red-900 text-sm">Error Loading Offers</h3>
           <p className="text-xs text-red-700">{error}</p>
-          <Button size="sm" variant="outline" icon={RefreshCw} onClick={loadOffers}>
+          <Button type="button" size="sm" variant="outline" icon={RefreshCw} onClick={loadOffers}>
             Try Again
           </Button>
         </div>
@@ -285,22 +305,32 @@ export default function HROffers() {
       {/* Offer Cards List or Empty State */}
       {!loading && !error && (
         offers.length === 0 ? (
-          <EmptyState
-            icon={Award}
-            title="No offer letters issued yet"
-            description={
-              candidates.length === 0
-                ? "No candidates have applied yet. Once applicants pass interview screening, you can issue official offer letters."
-                : "No offer letters found for this filter. Click 'Issue New Offer Letter' to generate an employment offer."
-            }
-            action={
-              candidates.length > 0 ? (
-                <Button variant="primary" icon={Plus} onClick={() => setShowDraftModal(true)}>
-                  Issue New Offer Letter
-                </Button>
-              ) : undefined
-            }
-          />
+          selectedJobId !== 'all' ? (
+            <EmptyState
+              icon={Award}
+              title="No offer letters for this requisition"
+              description="No offers have been issued for the selected job opening yet."
+              actionLabel="Show All Requisitions"
+              onAction={() => setSelectedJobId('all')}
+            />
+          ) : (
+            <EmptyState
+              icon={Award}
+              title="No offer letters issued yet"
+              description={
+                candidates.length === 0
+                  ? "No candidates have applied yet. Once applicants pass interview screening, you can issue official offer letters."
+                  : "No offer letters issued yet. Click 'Issue New Offer Letter' to generate an employment offer."
+              }
+              action={
+                candidates.length > 0 ? (
+                  <Button type="button" variant="primary" icon={Plus} onClick={() => { setDraftError(''); setShowDraftModal(true); }}>
+                    Issue New Offer Letter
+                  </Button>
+                ) : undefined
+              }
+            />
+          )
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             {offers.map((offer) => {
@@ -533,13 +563,13 @@ export default function HROffers() {
               <p><strong>To:</strong> {previewOffer.candidate_name}</p>
               <p><strong>Email:</strong> {previewOffer.candidate_email}</p>
               <p><strong>Position:</strong> {previewOffer.designation || previewOffer.job_title}</p>
-              <p><strong>Offered Compensation:</strong> <span className="font-bold text-emerald-700">{formatSalary(previewOffer.offered_salary)}</span></p>
+              <p><strong>Offered Compensation:</strong> <span className="font-bold text-emerald-700">{formatSalary(previewOffer.offered_salary, previewOffer.salary_currency || 'INR')}</span></p>
               <p><strong>Joining Date:</strong> {formatDate(previewOffer.joining_date)}</p>
             </div>
 
             <div className="p-4 bg-white rounded-xl border border-slate-200 whitespace-pre-wrap leading-relaxed font-serif text-slate-800">
               {previewOffer.offer_letter_text ||
-                `OFFICIAL OFFER OF EMPLOYMENT\n\nDear ${previewOffer.candidate_name},\n\nWe are delighted to extend an offer of employment for the position of ${previewOffer.designation || previewOffer.job_title}. Your compensation package will be ${formatSalary(previewOffer.offered_salary)}, with an anticipated joining date of ${formatDate(previewOffer.joining_date)}.\n\nWelcome to the team!`}
+                `OFFICIAL OFFER OF EMPLOYMENT\n\nDear ${previewOffer.candidate_name},\n\nWe are delighted to extend an offer of employment for the position of ${previewOffer.designation || previewOffer.job_title}. Your compensation package will be ${formatSalary(previewOffer.offered_salary, previewOffer.salary_currency || 'INR')}, with an anticipated joining date of ${formatDate(previewOffer.joining_date)}.\n\nWelcome to the team!`}
             </div>
 
             <div className="flex justify-end pt-2">
@@ -564,7 +594,7 @@ export default function HROffers() {
         description={
           releaseTarget
             ? `Dispatch offer for ${releaseTarget.position} to ${releaseTarget.candidateName}${
-                releaseTarget.salary ? ` (${formatSalary(releaseTarget.salary)})` : ''
+                releaseTarget.salary ? ` (${formatSalary(releaseTarget.salary, releaseTarget.salaryCurrency || 'INR')})` : ''
               }?`
             : ''
         }
