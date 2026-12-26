@@ -10,6 +10,8 @@ class AuditLog(Base, TimestampMixin):
     __tablename__ = "audit_logs"
     __table_args__ = (
         Index("ix_audit_org_created_at", "organization_id", "created_at"),
+        Index("ix_audit_entity_created_at", "entity_type", "entity_id", "created_at"),
+        Index("ix_audit_action_entity", "action", "entity_type", "entity_id"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(GUID(), primary_key=True, default=new_uuid)

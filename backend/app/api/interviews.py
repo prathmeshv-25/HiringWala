@@ -12,6 +12,10 @@ from app.db.models.job import Job
 from app.db.models.organization import OrganizationMembership
 from app.db.models.user import User
 from app.schemas.interview import InterviewCreateRequest, InterviewEvaluationRequest
+from app.services.application_lifecycle_service import (
+    apply_application_transition,
+    lock_application_row,
+)
 from app.services.audit.audit_service import record_audit_log
 from app.services.cache_service import cache_service
 from app.services.notifications.notification_service import (
@@ -145,7 +149,7 @@ async def schedule_interview(
     except ValueError:
         raise HTTPException(status_code=400, detail="Invalid application ID format.")
 
-    app = db.query(Application).filter(Application.id == a_uuid).first()
+    app = lock_application_row(db, a_uuid)
     if not app:
         raise HTTPException(status_code=404, detail="Application not found.")
 
@@ -155,6 +159,18 @@ async def schedule_interview(
     job_title = app.job.title if app.job else ""
     outbox: list[dict] = []
     try:
+        apply_application_transition(
+            db,
+            app,
+            "interview_scheduled",
+            actor_user=user,
+            membership=membership,
+            source="interview_scheduled",
+            notes=req.roundName,
+            allow_same_status=True,
+            request=request,
+        )
+
         iv = Interview(
             application_id=app.id,
             scheduled_by_user_id=user.id,
@@ -169,9 +185,6 @@ async def schedule_interview(
         )
         db.add(iv)
         db.flush()
-
-        # Move application to interview_scheduled
-        app.status = "interview_scheduled"
 
         # Stage candidate & org notifications within atomic transaction
         create_notification(
@@ -307,10 +320,23 @@ def evaluate_interview(
     if iv.application.job.organization_id != membership.organization_id and user.role != "admin":
         raise HTTPException(status_code=403, detail="Unauthorized to submit evaluations for this interview.")
 
-    app = iv.application
+    app = lock_application_row(db, iv.application_id) or iv.application
     job_title = app.job.title if app.job else ""
     outbox: list[dict] = []
     try:
+        apply_application_transition(
+            db,
+            app,
+            "interview_done",
+            actor_user=user,
+            membership=membership,
+            source="interview_evaluation",
+            notes=req.feedback,
+            allow_same_status=True,
+            allow_system_stage_sync=True,
+            request=request,
+        )
+
         evaluation = InterviewEvaluation(
             interview_id=iv.id,
             evaluator_user_id=user.id,
@@ -329,9 +355,8 @@ def evaluate_interview(
         # Mark interview completed
         iv.status = "completed"
 
-        # Update application cached interview score & status
+        # Update application cached interview score
         app.interview_score = req.overallScore
-        app.status = "interview_done"
 
         # Recalculate post-interview final score: 40% skill + 30% resume + 30% interview
         skill = app.skill_match_score or 70.0

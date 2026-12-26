@@ -12,6 +12,7 @@ import Modal from '../../components/ui/Modal';
 import ConfirmDialog from '../../components/ui/ConfirmDialog';
 import ResumeScoreCard from '../../components/candidate/ResumeScoreCard';
 import TransparencyReportModal from '../../components/candidate/TransparencyReportModal';
+import { applyWithdrawnApplicationUpdate, isTerminalApplicationStatus } from '../../utils/applicationLifecycle';
 import { Link, useNavigate } from 'react-router-dom';
 
 // ─── Status Configuration & Stepper Helpers ───────────────────────
@@ -352,12 +353,9 @@ export default function CandidateApplications() {
     setWithdrawError('');
     try {
       await apiFetch(`/api/applications/${appId}`, { method: 'DELETE' }, firebaseUser);
-      setApplications(prev => prev.filter(a => a.id !== appId));
-      if (selectedAppId === appId) {
-        setSelectedAppId(null);
-      }
+      setApplications((prev) => applyWithdrawnApplicationUpdate(prev, appId));
       setWithdrawTarget(null);
-      setWithdrawNotice(`Withdrew your application for ${jobTitle}.`);
+      setWithdrawNotice(`Withdrew your application for ${jobTitle}. Historical details remain preserved in Closed applications.`);
       const t = setTimeout(() => {
         if (mountedRef.current) setWithdrawNotice('');
       }, 5000);
@@ -417,7 +415,7 @@ export default function CandidateApplications() {
 
   const isSelectedRejected = selectedApp?.status === 'rejected';
   const isSelectedWithdrawn = selectedApp?.status === 'withdrawn';
-  const isSelectedClosed = isSelectedRejected || isSelectedWithdrawn;
+  const isSelectedTerminal = selectedApp ? isTerminalApplicationStatus(selectedApp.status) : false;
   const selectedStatusConfig = selectedApp ? getStatusConfig(selectedApp.status) : getStatusConfig('applied');
 
   return (
@@ -914,7 +912,7 @@ export default function CandidateApplications() {
                         View PDF
                       </a>
                     )}
-                    {!isSelectedClosed && (
+                    {!isSelectedTerminal && (
                       <button
                         type="button"
                         onClick={() => handleWithdraw(selectedApp)}
@@ -1048,9 +1046,9 @@ export default function CandidateApplications() {
             : ''
         }
         consequences={[
-          'Your application will be removed from the active candidate pipeline.',
-          'Any scheduled interviews or screening reviews linked to this application may be cancelled.',
-          'This action cannot be undone.',
+          'Your application will be marked as Withdrawn and preserved in your Closed applications history.',
+          'Recruiters will stop considering this application for active rounds.',
+          'Withdrawn applications cannot be re-submitted for this same job posting.',
         ]}
         confirmLabel="Withdraw Application"
         cancelLabel="Keep Application"

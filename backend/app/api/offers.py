@@ -11,6 +11,10 @@ from app.db.models.offer import Offer
 from app.db.models.organization import OrganizationMembership
 from app.db.models.user import User
 from app.schemas.offer import OfferDraftRequest, OfferStatusUpdateRequest
+from app.services.application_lifecycle_service import (
+    apply_application_transition,
+    lock_application_row,
+)
 from app.services.audit.audit_service import record_audit_log
 from app.services.cache_service import cache_service
 from app.services.notifications.notification_service import (
@@ -139,7 +143,7 @@ async def draft_or_create_offer(
     except ValueError:
         raise HTTPException(status_code=400, detail="Invalid application ID format.")
 
-    app = db.query(Application).filter(Application.id == a_uuid).first()
+    app = lock_application_row(db, a_uuid)
     if not app:
         raise HTTPException(status_code=404, detail="Application not found.")
 
@@ -148,6 +152,17 @@ async def draft_or_create_offer(
 
     outbox: list[dict] = []
     try:
+        apply_application_transition(
+            db,
+            app,
+            "offered",
+            actor_user=user,
+            membership=membership,
+            source="offer_created",
+            allow_same_status=True,
+            request=request,
+        )
+
         offer = Offer(
             application_id=app.id,
             created_by_user_id=user.id,
@@ -166,9 +181,6 @@ async def draft_or_create_offer(
         )
         db.add(offer)
         db.flush()
-
-        # Move application to offered
-        app.status = "offered"
 
         # Stage candidate notification within atomic transaction
         create_notification(
@@ -222,7 +234,7 @@ def update_offer_status(
     if not offer:
         raise HTTPException(status_code=404, detail="Offer not found.")
 
-    app = offer.application
+    app = lock_application_row(db, offer.application_id) or offer.application
 
     # Enforce strict ownership / tenant isolation
     if req.status in ("accepted", "rejected"):
@@ -255,9 +267,28 @@ def update_offer_status(
 
         # If candidate accepts, update application status to 'hired'
         if req.status == "accepted":
-            app.status = "hired"
+            apply_application_transition(
+                db,
+                app,
+                "hired",
+                actor_user=current_user,
+                source="offer_accepted",
+                allow_system_stage_sync=True,
+                bypass_closed_job_check=True,
+                allow_same_status=True,
+                request=request,
+            )
         elif req.status == "rejected":
-            app.status = "rejected"
+            apply_application_transition(
+                db,
+                app,
+                "rejected",
+                actor_user=current_user,
+                source="offer_declined",
+                bypass_closed_job_check=True,
+                allow_same_status=True,
+                request=request,
+            )
 
         record_audit_log(
             db=db,
@@ -296,14 +327,23 @@ async def release_offer(
     if not offer:
         raise HTTPException(status_code=404, detail="Offer not found.")
 
-    app = offer.application
+    app = lock_application_row(db, offer.application_id) or offer.application
     if app.job.organization_id != membership.organization_id and user.role != "admin":
         raise HTTPException(status_code=403, detail="Unauthorized to release offers for this organization.")
 
     outbox: list[dict] = []
     try:
         offer.status = "sent"
-        app.status = "offered"
+        apply_application_transition(
+            db,
+            app,
+            "offered",
+            actor_user=user,
+            membership=membership,
+            source="offer_released",
+            allow_same_status=True,
+            request=request,
+        )
 
         create_notification(
             db=db,
@@ -356,7 +396,7 @@ async def respond_to_offer(
     if not offer:
         raise HTTPException(status_code=404, detail="Offer not found.")
 
-    app = offer.application
+    app = lock_application_row(db, offer.application_id) or offer.application
     if not app:
         raise HTTPException(status_code=404, detail="Application associated with offer not found.")
 
@@ -389,7 +429,18 @@ async def respond_to_offer(
         offer.status = canonical_status
         if cleaned_notes is not None:
             offer.candidate_notes = cleaned_notes
-        app.status = "hired" if canonical_status == "accepted" else "rejected"
+        apply_application_transition(
+            db,
+            app,
+            "hired" if canonical_status == "accepted" else "rejected",
+            actor_user=current_user,
+            source="offer_accepted" if canonical_status == "accepted" else "offer_declined",
+            notes=cleaned_notes,
+            allow_system_stage_sync=(canonical_status == "accepted"),
+            bypass_closed_job_check=True,
+            allow_same_status=True,
+            request=request,
+        )
 
         # Notification for candidate (staged in transaction)
         create_notification(

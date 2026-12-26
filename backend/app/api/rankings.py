@@ -16,6 +16,10 @@ from app.db.models.organization import OrganizationMembership
 from app.db.models.screening import Screening
 from app.db.models.user import User
 from app.schemas.screening import RecruiterOverrideRequest
+from app.services.application_lifecycle_service import (
+    apply_application_transition,
+    lock_application_row,
+)
 from app.services.audit.audit_service import record_audit_log
 from app.services.notifications.notification_service import (
     create_notification,
@@ -318,7 +322,7 @@ def evaluate_ranking_interview(
     except (ValueError, TypeError):
         raise HTTPException(status_code=400, detail="Invalid application ID format.")
 
-    app = db.query(Application).filter(Application.id == a_uuid).first()
+    app = lock_application_row(db, a_uuid)
     if not app:
         raise HTTPException(status_code=404, detail="Application not found.")
 
@@ -332,8 +336,19 @@ def evaluate_ranking_interview(
 
     overall = round((tech + comm + prob) / 3.0, 1)
 
+    apply_application_transition(
+        db,
+        app,
+        "interview_done",
+        actor_user=user,
+        membership=membership,
+        source="ranking_interview_evaluation",
+        notes=notes or None,
+        allow_same_status=True,
+        allow_system_stage_sync=True,
+        request=request,
+    )
     app.interview_score = overall
-    app.status = "interview_done"
 
     skill = app.skill_match_score if app.skill_match_score is not None else 70.0
     resume = app.resume_score if app.resume_score is not None else 70.0
@@ -430,7 +445,7 @@ def override_ranking_score(
     except (ValueError, TypeError):
         raise HTTPException(status_code=400, detail="Invalid application ID format.")
 
-    app = db.query(Application).filter(Application.id == a_uuid).first()
+    app = lock_application_row(db, a_uuid)
     if not app:
         raise HTTPException(status_code=404, detail="Application not found.")
 
@@ -453,14 +468,27 @@ def override_ranking_score(
             db.add(screening)
             db.flush()
 
+        if stage_transition:
+            apply_application_transition(
+                db,
+                app,
+                str(stage_transition),
+                actor_user=user,
+                membership=membership,
+                source="ranking_score_override",
+                reason=body.get("reason") or override_notes,
+                notes=override_notes,
+                confirm_reversal=bool(body.get("confirmReversal") or body.get("confirm_reversal")),
+                allow_same_status=True,
+                request=request,
+            )
+
         screening.recruiter_override = True
         screening.recruiter_override_score = override_score
         screening.recruiter_override_notes = override_notes
         screening.reviewed_by_user_id = user.id
 
         app.final_score = override_score
-        if stage_transition:
-            app.status = stage_transition
 
         record_audit_log(
             db=db,
@@ -502,7 +530,7 @@ def set_ranking_decision(
     except (ValueError, TypeError):
         raise HTTPException(status_code=400, detail="Invalid application ID format.")
 
-    app = db.query(Application).filter(Application.id == a_uuid).first()
+    app = lock_application_row(db, a_uuid)
     if not app:
         raise HTTPException(status_code=404, detail="Application not found.")
 
@@ -510,7 +538,9 @@ def set_ranking_decision(
         raise HTTPException(status_code=403, detail="Unauthorized to make decisions for this organization.")
 
     decision = (body.get("decision") or body.get("status") or "").lower().strip()
-    notes = body.get("notes", "").strip()
+    notes = (body.get("notes") or "").strip()
+    reason = (body.get("reason") or "").strip() or None
+    confirm_reversal = bool(body.get("confirmReversal") or body.get("confirm_reversal"))
 
     allowed = {"shortlisted", "hired", "rejected", "under_review", "interview_scheduled"}
     if decision not in allowed:
@@ -527,36 +557,50 @@ def set_ranking_decision(
     cand_category = "shortlist_rejection" if decision in {"shortlisted", "rejected", "hired"} else "application_status"
     outbox: list[dict] = []
     try:
-        app.status = decision
+        transition = apply_application_transition(
+            db,
+            app,
+            decision,
+            actor_user=user,
+            membership=membership,
+            source="ranking_decision",
+            reason=reason,
+            notes=notes or None,
+            confirm_reversal=confirm_reversal,
+            allow_same_status=True,
+            request=request,
+        )
+        old_status = transition.old_status
         if notes:
             app.notes = f"{app.notes or ''}\n[Recruiter Decision]: {notes}".strip()
 
-        # Stage candidate notification in transaction
-        create_notification(
-            db=db,
-            user_id=app.candidate_id,
-            title=title_map.get(decision, "Application Status Updated"),
-            message=f"Your application status for {app.job.title} at {app.job.organization.name if app.job.organization else 'our team'} was updated to '{decision.replace('_', ' ').title()}'.",
-            notif_type="shortlist" if decision == "shortlisted" else "application_status",
-            category=cand_category,
-            link="/candidate/applications",
-            broadcast=False,
-            outbox=outbox,
-        )
-
-        if membership and membership.organization_id:
-            cand_name = app.candidate.full_name if app.candidate else "Candidate"
-            notify_org_recruiters(
+        if transition.changed:
+            # Stage candidate notification in transaction
+            create_notification(
                 db=db,
-                org_id=membership.organization_id,
-                title=f"HR Decision Recorded: {cand_name}",
-                message=f"{user.full_name} set {cand_name} ({app.job.title}) to '{decision.replace('_', ' ').title()}'.",
-                notif_type="shortlist_update",
-                category="shortlist_updates",
-                link=f"/hr/candidates/{app.id}",
+                user_id=app.candidate_id,
+                title=title_map.get(decision, "Application Status Updated"),
+                message=f"Your application status for {app.job.title} at {app.job.organization.name if app.job.organization else 'our team'} was updated to '{decision.replace('_', ' ').title()}'.",
+                notif_type="shortlist" if decision == "shortlisted" else "application_status",
+                category=cand_category,
+                link="/candidate/applications",
+                broadcast=False,
                 outbox=outbox,
-                actor_user_id=user.id,
             )
+
+            if membership and membership.organization_id:
+                cand_name = app.candidate.full_name if app.candidate else "Candidate"
+                notify_org_recruiters(
+                    db=db,
+                    org_id=membership.organization_id,
+                    title=f"HR Decision Recorded: {cand_name}",
+                    message=f"{user.full_name} set {cand_name} ({app.job.title}) to '{decision.replace('_', ' ').title()}'.",
+                    notif_type="shortlist_update",
+                    category="shortlist_updates",
+                    link=f"/hr/candidates/{app.id}",
+                    outbox=outbox,
+                    actor_user_id=user.id,
+                )
 
         record_audit_log(
             db=db,
